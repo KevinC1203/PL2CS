@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>PL2CS.Runtime</RootNamespace>
+    <AssemblyName>PL2CS.Runtime</AssemblyName>
+    <Description>MultiCharts-parity bar engine and PowerLanguage compiler host. No broker SDK dependency.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PL2CS.Core\PL2CS.Core.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+  </ItemGroup>
+</Project>

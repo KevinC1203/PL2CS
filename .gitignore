@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+artifacts/
+out/
+*.el.csv
+mc-samples/
+*.xlsx
+.DS_Store
