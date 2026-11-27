@@ -1,0 +1,991 @@
+namespace PL2CS.Runtime;
+
+public enum PriceSlot { Open, High, Low, Close, Volume, Date, Time }
+public enum OrderSide { Buy, Sell, SellShort, BuyToCover }
+public enum OrderWhen { NextBar, ThisBarOnClose }
+public enum OrderPriceKind { Market, Stop, Limit }
+
+public readonly record struct SeriesRef(PriceSlot Slot, int Stream, int Shift);
+
+public readonly record struct Bar(DateTime Time, double Open, double High, double Low, double Close, double Volume)
+{
+    public DateTime Date => Time.Date;
+    public int ElTime => Time.Hour * 100 + Time.Minute;
+}
+
+public sealed class Instrument
+{
+    public string Symbol { get; init; } = "TX";
+    public double TickSize { get; init; } = 1;
+    public double PriceScale { get; init; } = 1;
+    public double MinMove { get; init; } = 1;
+    /// <summary>Cash deducted on each fill. A round turn is two fills.</summary>
+    public double CommissionPerFill { get; init; }
+    public double PointValue { get; init; } = 200;
+    /// <summary>MultiCharts default is one entry per direction (no pyramiding).</summary>
+    public int MaxEntriesPerDirection { get; init; } = 1;
+    /// <summary>Re-run the strategy when a secondary series bar closes inside a primary bar.</summary>
+    public bool RecalculateOnData2Close { get; init; } = false;
+    /// <summary>
+    /// Signal property "Maximum number of bars study will reference".
+    /// MultiCharts defaults this to 50. The engine reserves at least the detected lookback.
+    /// </summary>
+    public int MinBarsBack { get; init; }
+}
+
+public sealed class Trade
+{
+    public DateTime EntryTime { get; init; }
+    public double EntryPrice { get; init; }
+    public string EntrySignal { get; init; } = "";
+    public DateTime? ExitTime { get; set; }
+    public double? ExitPrice { get; set; }
+    public string? ExitSignal { get; set; }
+    public int Quantity { get; init; }
+    public int Direction { get; init; }
+    public double? Profit { get; set; }
+    public bool IsOpen => ExitTime == null;
+}
+
+public sealed class BacktestResult
+{
+    public List<Trade> Trades { get; init; } = [];
+    public Trade? OpenTrade { get; init; }
+    public double ClosedNetProfit => Trades.Where(t => t.Profit.HasValue).Sum(t => t.Profit!.Value);
+    public IReadOnlyList<string> Diagnostics { get; init; } = [];
+}
+
+public sealed class NumVar
+{
+    private readonly List<double> _hist = [];
+    private readonly double _init;
+    public bool IntrabarPersist { get; }
+    public double Value;
+
+    public NumVar(double init, bool intrabarPersist)
+    {
+        _init = init;
+        Value = init;
+        IntrabarPersist = intrabarPersist;
+    }
+
+    public double this[int ago]
+    {
+        get
+        {
+            if (ago <= 0) return Value;
+            int i = _hist.Count - ago;
+            return (uint)i < (uint)_hist.Count ? _hist[i] : _init;
+        }
+    }
+
+    public void Reload() => Value = _hist.Count == 0 ? _init : _hist[^1];
+    public void Commit() => _hist.Add(Value);
+}
+
+public sealed class StrategyContext
+{
+    private readonly Instrument _inst;
+    private readonly List<Bar> _d1;
+    private readonly List<Bar> _d2;
+    private readonly List<int> _d2At = [];
+    private readonly List<(DateTime Date, int Start, int End, double O, double H, double L, double C)> _days = [];
+    private readonly List<NumVar> _vars = [];
+    private readonly List<double> _tr1 = [];
+    private readonly List<double> _tr2 = [];
+    private readonly List<WorkingOrder> _pending = [];
+    private readonly List<WorkingOrder> _generated = [];
+    private readonly List<WorkingOrder> _thisClose = [];
+    private readonly List<Trade> _closed = [];
+    private readonly List<int> _exitBars = [];
+
+    private int _i = -1;
+    private int _pos;
+    private bool _exitOnClose;
+    private bool _stopPerContract;
+    private readonly List<int> _entryBars = [];
+    private double _entry;
+    private int _entryBar;
+    private string _entrySignal = "";
+    private int _entryQty;
+    private double? _stopAmt;
+    private double? _targetAmt;
+    public bool Aborted { get; private set; }
+    public StrategyBase? Strategy { get; private set; }
+
+    public StrategyContext(Instrument instrument, IReadOnlyList<Bar> data1, IReadOnlyList<Bar>? data2)
+    {
+        _inst = instrument;
+        _d1 = data1.ToList();
+        _d2 = data2?.ToList() ?? [];
+        BuildTr(_d1, _tr1);
+        BuildTr(_d2, _tr2);
+        BuildDays();
+        BuildAlign();
+    }
+
+    public int BarIndex => _i;
+    public int BarCount => _d1.Count;
+    public Bar Bar => _d1[_i];
+    public int CurrentBar { get; set; }
+    public double PointValue => _inst.PointValue;
+    public double TickSize => _inst.TickSize;
+
+    public double Open => Bar.Open;
+    public double High => Bar.High;
+    public double Low => Bar.Low;
+    public double Close => Bar.Close;
+    public double Volume => Bar.Volume;
+    public double Date => ElDate(Bar.Date);
+    public double Time => Bar.ElTime;
+    public double CurrentDate => Date;
+
+    public NumVar Define(string name, double init, bool intrabar)
+    {
+        var v = new NumVar(init, intrabar);
+        _vars.Add(v);
+        return v;
+    }
+
+    public void BeginPass(bool reloadNonPersistOnly)
+    {
+        foreach (var v in _vars)
+        {
+            if (reloadNonPersistOnly && v.IntrabarPersist) continue;
+            v.Reload();
+        }
+        _generated.Clear();
+        _thisClose.Clear();
+        _stopAmt = null;
+        _targetAmt = null;
+        _exitOnClose = false;
+    }
+
+    public void Commit()
+    {
+        foreach (var v in _vars) v.Commit();
+    }
+
+    public void RequestAbort() => Aborted = true;
+
+    public int MarketPosition => _pos > 0 ? 1 : _pos < 0 ? -1 : 0;
+    public double EntryPrice => _pos == 0 ? 0 : _entry;
+
+    public double EntryPriceAt(double n)
+    {
+        int k = Math.Max(1, (int)n);
+        return k <= _closed.Count ? _closed[^k].EntryPrice : 0;
+    }
+    public double OpenPositionProfit => _pos == 0 ? 0 : (_pos > 0 ? Close - _entry : _entry - Close) * _inst.PointValue * Math.Abs(_pos);
+
+    public double CurrentContracts => Math.Abs(_pos);
+    public double BigPointValue => _inst.PointValue;
+    public double PriceScale => _inst.PriceScale;
+    public double MinMove => _inst.MinMove;
+    public double TotalTrades => _closed.Count;
+
+    public double BarsSinceEntry()
+    {
+        if (_entryBars.Count == 0) return 1_000_000;
+        return _i - _entryBars[^1];
+    }
+
+    public double BarsSinceExit(double n)
+    {
+        int k = Math.Max(1, (int)n);
+        if (k > _exitBars.Count) return 1_000_000;
+        return _i - _exitBars[^k];
+    }
+
+    public double EntriesToday(double elDate)
+    {
+        var day = DecodeElDate(elDate) ?? Bar.Date;
+        return _entryBars.Count(b => _d1[b].Date == day);
+    }
+
+    public double ExitDate(double n)
+    {
+        int k = Math.Max(1, (int)n);
+        if (k > _exitBars.Count) return 0;
+        return ElDate(_d1[_exitBars[^k]].Date);
+    }
+
+    public double LastTradingDate(double monthsAgo)
+    {
+        var today = Bar.Date;
+        int shift = (int)monthsAgo;
+        var month = new DateTime(today.Year, today.Month, 1).AddMonths(-shift);
+        DateTime? last = null;
+        foreach (var b in _d1)
+        {
+            if (b.Date.Year == month.Year && b.Date.Month == month.Month)
+                last = b.Date;
+        }
+        return last == null ? 0 : ElDate(last.Value);
+    }
+
+    public void SetExitOnClose() => _exitOnClose = true;
+    public void SetStopMode(bool perContract) => _stopPerContract = perContract;
+
+    public double PositionProfit(double n)
+    {
+        int k = (int)n;
+        if (k <= 0) return OpenPositionProfit;
+        if (k > _closed.Count) return 0;
+        return _closed[^k].Profit ?? 0;
+    }
+
+    public double ExitsToday(double elDate)
+    {
+        var day = DecodeElDate(elDate) ?? Bar.Date;
+        int n = 0;
+        foreach (var b in _exitBars)
+            if (_d1[b].Date == day) n++;
+        return n;
+    }
+
+    public double CloseAgo(int ago) => Read(PriceSlot.Close, 1, ago);
+    public double OpenAgo(int ago) => Read(PriceSlot.Open, 1, ago);
+    public double HighAgo(int ago) => Read(PriceSlot.High, 1, ago);
+    public double LowAgo(int ago) => Read(PriceSlot.Low, 1, ago);
+    public double VolumeAgo(int ago) => Read(PriceSlot.Volume, 1, ago);
+    public double DateAgo(int ago) => Read(PriceSlot.Date, 1, ago);
+    public double TimeAgo(int ago) => Read(PriceSlot.Time, 1, ago);
+    public double CloseOf(int stream, int ago) => Read(PriceSlot.Close, stream, ago);
+    public double OpenOf(int stream, int ago) => Read(PriceSlot.Open, stream, ago);
+    public double HighOf(int stream, int ago) => Read(PriceSlot.High, stream, ago);
+    public double LowOf(int stream, int ago) => Read(PriceSlot.Low, stream, ago);
+    public double VolumeOf(int stream, int ago) => Read(PriceSlot.Volume, stream, ago);
+    public double DateOf(int stream, int ago) => Read(PriceSlot.Date, stream, ago);
+    public double TimeOf(int stream, int ago) => Read(PriceSlot.Time, stream, ago);
+
+    public double Average(SeriesRef s, double length)
+    {
+        int n = Len(length);
+        if (!HasWindow(s, n)) return 0;
+        double sum = 0;
+        for (int k = 0; k < n; k++) sum += Read(s.Slot, s.Stream, s.Shift + k);
+        return sum / n;
+    }
+
+    public double StdDev(SeriesRef s, double length, double dataType = 1)
+    {
+        int n = Len(length);
+        if (!HasWindow(s, n)) return 0;
+        double mean = Average(s, n);
+        double acc = 0;
+        for (int k = 0; k < n; k++)
+        {
+            double d = Read(s.Slot, s.Stream, s.Shift + k) - mean;
+            acc += d * d;
+        }
+        double div = dataType >= 2 && n > 1 ? n - 1 : n;
+        return Math.Sqrt(acc / div);
+    }
+
+    public double Highest(SeriesRef s, double length)
+    {
+        int n = Len(length);
+        int avail = Available(s);
+        if (avail <= 0) return 0;
+        n = Math.Min(n, avail);
+        double m = double.NegativeInfinity;
+        for (int k = 0; k < n; k++) m = Math.Max(m, Read(s.Slot, s.Stream, s.Shift + k));
+        return m;
+    }
+
+    public double Lowest(SeriesRef s, double length)
+    {
+        int n = Len(length);
+        int avail = Available(s);
+        if (avail <= 0) return 0;
+        n = Math.Min(n, avail);
+        double m = double.PositiveInfinity;
+        for (int k = 0; k < n; k++) m = Math.Min(m, Read(s.Slot, s.Stream, s.Shift + k));
+        return m;
+    }
+
+    public double Summation(SeriesRef s, double length) => Average(s, length) * Len(length);
+
+    public double AvgTrueRange(double length)
+    {
+        int n = Len(length);
+        if (_i + 1 < n) return 0;
+        double sum = 0;
+        for (int k = 0; k < n; k++) sum += _tr1[_i - k];
+        return sum / n;
+    }
+
+    public double TrueRange() => _i >= 0 && _i < _tr1.Count ? _tr1[_i] : 0;
+
+    public double BollingerBand(SeriesRef s, double length, double deviations) =>
+        Average(s, length) + deviations * StdDev(s, length);
+
+    public double XAverage(SeriesRef s, double length)
+    {
+        int n = Len(length);
+        int end = IndexOf(s.Stream) - s.Shift;
+        if (end < 0) return 0;
+        double alpha = 2.0 / (n + 1.0);
+        double ema = ReadAbs(s.Slot, s.Stream, 0);
+        for (int i = 1; i <= end; i++)
+        {
+            double px = ReadAbs(s.Slot, s.Stream, i);
+            ema += alpha * (px - ema);
+        }
+        return ema;
+    }
+
+    public double HighestDerived(SeriesRef s, string op, double rhs, double length) =>
+        ExtremeDerived(s, op, rhs, length, true);
+
+    public double LowestDerived(SeriesRef s, string op, double rhs, double length) =>
+        ExtremeDerived(s, op, rhs, length, false);
+
+    private double ExtremeDerived(SeriesRef s, string op, double rhs, double length, bool high)
+    {
+        int n = Len(length);
+        int avail = Available(s);
+        if (avail <= 0) return 0;
+        n = Math.Min(n, avail);
+        double m = high ? double.NegativeInfinity : double.PositiveInfinity;
+        for (int k = 0; k < n; k++)
+        {
+            double px = Read(s.Slot, s.Stream, s.Shift + k);
+            px = op == "-" ? px - rhs : px + rhs;
+            m = high ? Math.Max(m, px) : Math.Min(m, px);
+        }
+        return m;
+    }
+
+    public double KeltnerChannel(SeriesRef s, double length, double factor)
+    {
+        int n = Len(length);
+        if (!HasWindow(s, n)) return 0;
+        double avg = Average(s, n);
+        var tr = s.Stream <= 1 ? _tr1 : _tr2;
+        int idx = IndexOf(s.Stream);
+        if (idx + 1 < n) return 0;
+        double atr = SmaTail(tr, idx, n);
+        return avg + factor * atr;
+    }
+
+    public double MaxList(params double[] xs) => xs.Length == 0 ? double.NegativeInfinity : xs.Max();
+    public double MinList(params double[] xs) => xs.Length == 0 ? double.PositiveInfinity : xs.Min();
+    public double Iff(double cond, double a, double b) => cond != 0 ? a : b;
+    public double Abs(double x) => Math.Abs(x);
+    public double IntPortion(double x) => Math.Truncate(x);
+    public double Mod(double a, double b) => b == 0 ? 0 : a - b * Math.Floor(a / b);
+    public double Month(double elDate) => (Math.Floor(elDate) / 100) % 100;
+
+    public double HighD(double daysAgo) => Daily((int)daysAgo, 'H');
+    public double LowD(double daysAgo) => Daily((int)daysAgo, 'L');
+    public double CloseD(double daysAgo) => Daily((int)daysAgo, 'C');
+    public double OpenD(double daysAgo) => Daily((int)daysAgo, 'O');
+
+    public double OHLCPeriodsAgo(double periodType, double periodsAgo, ref double o, ref double h, ref double l, ref double c)
+        => Ohlc(periodType, periodsAgo, ref o, ref h, ref l, ref c);
+
+    public double OHLCPeriodsAgo2(double periodType, double periodsAgo, ref double o, ref double h, ref double l, ref double c)
+        => Ohlc(periodType, periodsAgo, ref o, ref h, ref l, ref c);
+
+    public void SetStopLoss(double amount) => _stopAmt = amount;
+    public void SetProfitTarget(double amount) => _targetAmt = amount;
+
+    public void Submit(OrderSide side, string signal, double qty, OrderWhen when, OrderPriceKind kind, double price)
+    {
+        if (CurrentBar < 1 || Aborted) return;
+        double q = qty <= 0 ? 1 : qty;
+        var order = new WorkingOrder
+        {
+            Side = side,
+            Signal = string.IsNullOrEmpty(signal) ? DefaultSignal(side) : signal,
+            Qty = q,
+            When = when,
+            Kind = kind,
+            Price = kind == OrderPriceKind.Market ? price : RoundPrice(price, side, kind)
+        };
+        if (when == OrderWhen.ThisBarOnClose) _thisClose.Add(order);
+        else _generated.Add(order);
+    }
+
+    public void Unsupported(string name, int line, int column) =>
+        throw new NotSupportedException($"PL0200 Unsupported function '{name}' at {line}:{column}. PL2CS does not return 0 for unknown functions.");
+
+    public double Undefined(string name) =>
+        throw new NotSupportedException($"PL0300 Variable '{name}' is not declared.");
+
+    public void Run(StrategyBase strategy)
+    {
+        Strategy = strategy;
+        var next = new List<WorkingOrder>();
+        for (int i = 0; i < _d1.Count; i++)
+        {
+            _i = i;
+            int reserve = Math.Max(strategy.MaxBarsBack, _inst.MinBarsBack);
+            CurrentBar = Math.Max(0, i + 1 - reserve);
+            if (strategy.MaxBarsBackData2 > 0)
+            {
+                int d2i = i < _d2At.Count ? _d2At[i] : -1;
+                if (d2i + 1 < strategy.MaxBarsBackData2) CurrentBar = 0;
+            }
+            bool active = CurrentBar >= 1;
+            if (!active)
+            {
+                next = [];
+                continue;
+            }
+            BeginPass(false);
+            ProcessPending(next, _d1[i]);
+            if (Aborted) break;
+
+            var events = Data2Events(i);
+            if (_inst.RecalculateOnData2Close && events.Count > 0 && _d2.Count > 0)
+            {
+                int saved = _d2At[i];
+                _d2At[i] = events[0] - 1;
+                strategy.OnBar();
+                for (int e = 0; e < events.Count; e++)
+                {
+                    BeginPass(true);
+                    _d2At[i] = events[e];
+                    if (Aborted) break;
+                    strategy.OnBar();
+                }
+                _d2At[i] = saved;
+            }
+            else
+            {
+                strategy.OnBar();
+            }
+            if (Aborted) break;
+            FillThisClose(_d1[i]);
+            if (_exitOnClose && _pos != 0 && (_i + 1 >= _d1.Count || _d1[_i + 1].Date != _d1[i].Date))
+            {
+                var side = _pos > 0 ? OrderSide.Sell : OrderSide.BuyToCover;
+                TryFill(new WorkingOrder { Side = side, Signal = "End of Day Exit", Qty = Math.Abs(_pos), Kind = OrderPriceKind.Market, When = OrderWhen.ThisBarOnClose }, _d1[i].Close, _d1[i]);
+            }
+            next = CurrentBar >= 1 ? FinalizeOrders() : [];
+            Commit();
+        }
+    }
+
+    internal BacktestResult Result()
+    {
+        Trade? open = null;
+        if (_pos != 0)
+        {
+            open = new Trade
+            {
+                EntryTime = _d1[_entryBar].Time,
+                EntryPrice = _entry,
+                EntrySignal = _entrySignal,
+                Quantity = Math.Abs(_entryQty),
+                Direction = _pos > 0 ? 1 : -1
+            };
+        }
+        return new BacktestResult { Trades = _closed.ToList(), OpenTrade = open };
+    }
+
+    private List<WorkingOrder> FinalizeOrders()
+    {
+        var list = new List<WorkingOrder>(_generated);
+        if (_pos != 0 && _stopAmt is double stop)
+        {
+            double qtyForStop = _stopPerContract ? 1 : Math.Abs(_pos);
+            double dist = stop / (_inst.PointValue * qtyForStop);
+            if (_pos > 0)
+                list.Add(MakeExit(OrderSide.Sell, "Stop Loss", RoundPrice(_entry - dist, OrderSide.Sell, OrderPriceKind.Stop), OrderPriceKind.Stop));
+            else
+                list.Add(MakeExit(OrderSide.BuyToCover, "Stop Loss", RoundPrice(_entry + dist, OrderSide.BuyToCover, OrderPriceKind.Stop), OrderPriceKind.Stop));
+        }
+        if (_pos != 0 && _targetAmt is double tgt)
+        {
+            double dist = tgt / (_inst.PointValue * Math.Abs(_pos));
+            if (_pos > 0)
+                list.Add(MakeExit(OrderSide.Sell, "Profit Target", RoundPrice(_entry + dist, OrderSide.Sell, OrderPriceKind.Limit), OrderPriceKind.Limit));
+            else
+                list.Add(MakeExit(OrderSide.BuyToCover, "Profit Target", RoundPrice(_entry - dist, OrderSide.BuyToCover, OrderPriceKind.Limit), OrderPriceKind.Limit));
+        }
+        return list;
+    }
+
+    private WorkingOrder MakeExit(OrderSide side, string signal, double price, OrderPriceKind kind) => new()
+    {
+        Side = side,
+        Signal = signal,
+        Qty = Math.Abs(_pos),
+        Kind = kind,
+        Price = price,
+        When = OrderWhen.NextBar
+    };
+
+    private void FillThisClose(Bar bar)
+    {
+        foreach (var od in _thisClose)
+            TryFill(od, bar.Close, bar);
+    }
+
+    private void ProcessPending(List<WorkingOrder> orders, Bar bar)
+    {
+        var pending = new List<WorkingOrder>(orders);
+        double o = bar.Open, h = bar.High, l = bar.Low, c = bar.Close;
+        bool upFirst = (h - o) < (o - l);
+        var path = upFirst ? new[] { o, h, l, c } : new[] { o, l, h, c };
+
+        var openHits = new List<(int pri, int idx, WorkingOrder od)>();
+        for (int i = 0; i < pending.Count; i++)
+        {
+            var od = pending[i];
+            if (od.Kind == OrderPriceKind.Market) openHits.Add((0, i, od));
+            else if (TriggeredAtOpen(od, o)) openHits.Add((1, i, od));
+        }
+        openHits.Sort((a, b) =>
+        {
+            int c1 = a.pri.CompareTo(b.pri);
+            if (c1 != 0) return c1;
+            if (a.pri == 0) return a.idx.CompareTo(b.idx);
+            double da = Math.Abs(a.od.Price - o), db = Math.Abs(b.od.Price - o);
+            int cd = db.CompareTo(da);
+            return cd != 0 ? cd : a.idx.CompareTo(b.idx);
+        });
+        var used = new HashSet<int>();
+        foreach (var hit in openHits)
+        {
+            if (!used.Add(hit.idx)) continue;
+            if (TryFill(hit.od, o, bar)) { /* filled */ }
+        }
+        pending = pending.Where((od, idx) => !used.Contains(idx)).ToList();
+
+        for (int s = 0; s < path.Length - 1; s++)
+            Walk(pending, path[s], path[s + 1], bar);
+    }
+
+    private void Walk(List<WorkingOrder> pending, double a, double b, Bar bar)
+    {
+        if (Math.Abs(a - b) < 1e-12) return;
+        double cursor = a;
+        for (int guard = 0; guard < 8; guard++)
+        {
+            bool up = b > cursor;
+            int best = -1;
+            double bestDist = 0, hitPx = 0;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var od = pending[i];
+                if (!CanFill(od)) continue;
+                double p = od.Price;
+                bool hit = up
+                    ? od.Kind is OrderPriceKind.Stop && IsBuy(od) && cursor < p && p <= b + 1e-9
+                      || od.Kind is OrderPriceKind.Limit && !IsBuy(od) && cursor < p && p <= b + 1e-9
+                    : od.Kind is OrderPriceKind.Stop && !IsBuy(od) && b - 1e-9 <= p && p < cursor
+                      || od.Kind is OrderPriceKind.Limit && IsBuy(od) && b - 1e-9 <= p && p < cursor;
+                // Rewrite clearly below.
+                hit = false;
+                if (up)
+                {
+                    if ((od.Kind == OrderPriceKind.Stop && IsBuyStop(od)) || (od.Kind == OrderPriceKind.Limit && IsSellLimit(od)))
+                        if (cursor < p && p <= b + 1e-9) hit = true;
+                }
+                else
+                {
+                    if ((od.Kind == OrderPriceKind.Stop && IsSellStop(od)) || (od.Kind == OrderPriceKind.Limit && IsBuyLimit(od)))
+                        if (b - 1e-9 <= p && p < cursor) hit = true;
+                }
+                if (!hit) continue;
+                double dist = Math.Abs(p - cursor);
+                if (best < 0 || dist < bestDist - 1e-12 || (Math.Abs(dist - bestDist) < 1e-12 && i < best))
+                {
+                    best = i; bestDist = dist; hitPx = p;
+                }
+            }
+            if (best < 0) break;
+            var chosen = pending[best];
+            if (TryFill(chosen, hitPx, bar)) pending.RemoveAt(best);
+            else pending.RemoveAt(best);
+            cursor = hitPx;
+        }
+    }
+
+    private static bool IsBuy(WorkingOrder o) => o.Side is OrderSide.Buy or OrderSide.BuyToCover;
+    private static bool IsBuyStop(WorkingOrder o) => o.Kind == OrderPriceKind.Stop && IsBuy(o);
+    private static bool IsSellStop(WorkingOrder o) => o.Kind == OrderPriceKind.Stop && !IsBuy(o);
+    private static bool IsBuyLimit(WorkingOrder o) => o.Kind == OrderPriceKind.Limit && IsBuy(o);
+    private static bool IsSellLimit(WorkingOrder o) => o.Kind == OrderPriceKind.Limit && !IsBuy(o);
+
+    private static bool TriggeredAtOpen(WorkingOrder od, double o) => od.Kind switch
+    {
+        OrderPriceKind.Stop when IsBuy(od) => o >= od.Price - 1e-9,
+        OrderPriceKind.Stop => o <= od.Price + 1e-9,
+        OrderPriceKind.Limit when IsBuy(od) => o <= od.Price + 1e-9,
+        OrderPriceKind.Limit => o >= od.Price - 1e-9,
+        _ => false
+    };
+
+    private bool CanFill(WorkingOrder od) => od.Side switch
+    {
+        OrderSide.Buy or OrderSide.SellShort => _pos == 0,
+        OrderSide.Sell => _pos > 0,
+        OrderSide.BuyToCover => _pos < 0,
+        _ => false
+    };
+
+    private bool TryFill(WorkingOrder od, double price, Bar bar)
+    {
+        if (!CanFill(od)) return false;
+        int qty = (int)Math.Max(1, Math.Round(od.Qty));
+        switch (od.Side)
+        {
+            case OrderSide.Buy:
+                _pos = qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
+                _entryBars.Add(_i);
+                return true;
+            case OrderSide.SellShort:
+                _pos = -qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
+                _entryBars.Add(_i);
+                return true;
+            case OrderSide.Sell:
+            case OrderSide.BuyToCover:
+                int q = Math.Abs(_pos);
+                double pnl = od.Side == OrderSide.Sell
+                    ? (price - _entry) * _inst.PointValue * q
+                    : (_entry - price) * _inst.PointValue * q;
+                pnl -= _inst.CommissionPerFill * 2;
+                _closed.Add(new Trade
+                {
+                    EntryTime = _d1[_entryBar].Time,
+                    EntryPrice = _entry,
+                    EntrySignal = _entrySignal,
+                    ExitTime = bar.Time,
+                    ExitPrice = price,
+                    ExitSignal = od.Signal,
+                    Quantity = q,
+                    Direction = od.Side == OrderSide.Sell ? 1 : -1,
+                    Profit = pnl
+                });
+                _exitBars.Add(_i);
+                _pos = 0; _entry = 0; _entrySignal = "";
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private double RoundPrice(double price, OrderSide side, OrderPriceKind kind)
+    {
+        bool buy = side is OrderSide.Buy or OrderSide.BuyToCover;
+        bool up = (kind == OrderPriceKind.Stop && buy) || (kind == OrderPriceKind.Limit && !buy);
+        double tick = _inst.TickSize <= 0 ? 1 : _inst.TickSize;
+        double n = price / tick;
+        return (up ? Math.Ceiling(n - 1e-9) : Math.Floor(n + 0.006 + 1e-12)) * tick;
+    }
+
+    private double ReadAbs(PriceSlot slot, int stream, int absolute) =>
+        Read(slot, stream, IndexOf(stream) - absolute);
+
+    private double Read(PriceSlot slot, int stream, int ago)
+    {
+        var bars = stream <= 1 ? _d1 : _d2;
+        int idx = IndexOf(stream) - ago;
+        if (idx < 0 || idx >= bars.Count) return 0;
+        var b = bars[idx];
+        return slot switch
+        {
+            PriceSlot.Open => b.Open,
+            PriceSlot.High => b.High,
+            PriceSlot.Low => b.Low,
+            PriceSlot.Close => b.Close,
+            PriceSlot.Volume => b.Volume,
+            PriceSlot.Date => ElDate(b.Date),
+            PriceSlot.Time => b.ElTime,
+            _ => 0
+        };
+    }
+
+    private int IndexOf(int stream) => stream <= 1 ? _i : (_i >= 0 && _i < _d2At.Count ? _d2At[_i] : -1);
+
+    private bool HasWindow(SeriesRef s, int n)
+    {
+        int idx = IndexOf(s.Stream);
+        return idx - (s.Shift + n - 1) >= 0;
+    }
+
+    private int Available(SeriesRef s)
+    {
+        int idx = IndexOf(s.Stream);
+        return Math.Max(0, idx - s.Shift + 1);
+    }
+
+    private static double SmaTail(List<double> tr, int idx, int n)
+    {
+        double sum = 0;
+        for (int k = 0; k < n; k++) sum += tr[idx - k];
+        return sum / n;
+    }
+
+    private static double Wilder(List<double> tr, int idx, int n)
+    {
+        if (idx < 0 || n < 1 || idx + 1 < n) return 0;
+        double a = 0;
+        for (int i = 0; i < n; i++) a += tr[i];
+        a /= n;
+        for (int i = n; i <= idx; i++) a = (a * (n - 1) + tr[i]) / n;
+        return a;
+    }
+
+    private static int Len(double length)
+    {
+        int n = (int)Math.Truncate(length);
+        return n < 1 ? 1 : n;
+    }
+
+    private double Daily(int ago, char which)
+    {
+        if (_i < 0) return 0;
+        var today = Bar.Date;
+        int di = _days.FindIndex(d => d.Date == today);
+        if (di < 0) return 0;
+        if (ago == 0)
+        {
+            double hh = double.NegativeInfinity, ll = double.PositiveInfinity, oo = 0, cc = Close;
+            bool any = false;
+            for (int k = _days[di].Start; k <= _i && k <= _days[di].End; k++)
+            {
+                var b = _d1[k];
+                if (!any) { oo = b.Open; any = true; }
+                hh = Math.Max(hh, b.High);
+                ll = Math.Min(ll, b.Low);
+                cc = b.Close;
+            }
+            if (!any) return 0;
+            return which switch { 'H' => hh, 'L' => ll, 'O' => oo, _ => cc };
+        }
+        int tgt = di - ago;
+        if (tgt < 0 || tgt >= _days.Count) return 0;
+        var day = _days[tgt];
+        return which switch { 'H' => day.H, 'L' => day.L, 'O' => day.O, _ => day.C };
+    }
+
+    private double Ohlc(double periodType, double periodsAgo, ref double o, ref double h, ref double l, ref double c)
+    {
+        int kind = (int)periodType;
+        if (kind != 1)
+            throw new NotSupportedException($"PL0201 OHLCPeriodsAgo period type {periodType} is not implemented (1 = daily).");
+        o = OpenD(periodsAgo);
+        h = HighD(periodsAgo);
+        l = LowD(periodsAgo);
+        c = CloseD(periodsAgo);
+        return h == 0 && l == 0 ? 0 : 1;
+    }
+
+    private List<int> Data2Events(int i)
+    {
+        var list = new List<int>();
+        if (_d2.Count == 0) return list;
+        DateTime prev = i == 0 ? DateTime.MinValue : _d1[i - 1].Time;
+        DateTime now = _d1[i].Time;
+        int end = _d2At[i];
+        for (int j = end; j >= 0; j--)
+        {
+            if (_d2[j].Time <= prev) break;
+            if (_d2[j].Time <= now) list.Add(j);
+        }
+        list.Reverse();
+        return list;
+    }
+
+    private void BuildAlign()
+    {
+        int j = -1;
+        foreach (var b in _d1)
+        {
+            while (j + 1 < _d2.Count && _d2[j + 1].Time <= b.Time) j++;
+            _d2At.Add(j);
+        }
+    }
+
+    private void BuildDays()
+    {
+        for (int i = 0; i < _d1.Count; i++)
+        {
+            var b = _d1[i];
+            if (_days.Count == 0 || _days[^1].Date != b.Date)
+                _days.Add((b.Date, i, i, b.Open, b.High, b.Low, b.Close));
+            else
+            {
+                var d = _days[^1];
+                _days[^1] = (d.Date, d.Start, i, d.O, Math.Max(d.H, b.High), Math.Min(d.L, b.Low), b.Close);
+            }
+        }
+    }
+
+    private static void BuildTr(List<Bar> bars, List<double> tr)
+    {
+        for (int i = 0; i < bars.Count; i++)
+        {
+            double hl = bars[i].High - bars[i].Low;
+            if (i == 0) tr.Add(hl);
+            else
+            {
+                double pc = bars[i - 1].Close;
+                tr.Add(Math.Max(hl, Math.Max(Math.Abs(bars[i].High - pc), Math.Abs(bars[i].Low - pc))));
+            }
+        }
+    }
+
+    public static double ElDate(DateTime d) => (d.Year - 1900) * 10000 + d.Month * 100 + d.Day;
+
+    private static DateTime? DecodeElDate(double el)
+    {
+        int n = (int)el;
+        int y = 1900 + n / 10000;
+        int m = (n / 100) % 100;
+        int d = n % 100;
+        if (m is < 1 or > 12 || d is < 1 or > 31) return null;
+        try { return new DateTime(y, m, d); }
+        catch { return null; }
+    }
+
+    private static string DefaultSignal(OrderSide side) => side switch
+    {
+        OrderSide.Buy => "Buy",
+        OrderSide.Sell => "Sell",
+        OrderSide.SellShort => "SellShort",
+        _ => "Cover"
+    };
+
+    private sealed class WorkingOrder
+    {
+        public OrderSide Side;
+        public string Signal = "";
+        public double Qty;
+        public OrderWhen When;
+        public OrderPriceKind Kind;
+        public double Price;
+    }
+}
+
+public abstract class StrategyBase : IStrategy
+{
+    protected StrategyContext Ctx { get; }
+    protected StrategyBase(StrategyContext ctx) => Ctx = ctx;
+    public virtual int MaxBarsBack => 0;
+    public virtual int MaxBarsBackData2 => 0;
+    public abstract void OnBar();
+
+    protected NumVar Define(string name, double init, bool intrabar = false) => Ctx.Define(name, init, intrabar);
+    protected double Open => Ctx.Open;
+    protected double High => Ctx.High;
+    protected double Low => Ctx.Low;
+    protected double Close => Ctx.Close;
+    protected double Volume => Ctx.Volume;
+    protected double Date => Ctx.Date;
+    protected double Time => Ctx.Time;
+    protected double CurrentDate => Ctx.CurrentDate;
+    protected double CurrentBar => Ctx.CurrentBar;
+    protected double MarketPosition => Ctx.MarketPosition;
+    protected double EntryPrice(double n) => n <= 0 ? Ctx.EntryPrice : Ctx.EntryPriceAt(n);
+    protected double OpenPositionProfit => Ctx.OpenPositionProfit;
+
+    protected double CloseAgo(int ago) => Ctx.CloseAgo(ago);
+    protected double OpenAgo(int ago) => Ctx.OpenAgo(ago);
+    protected double HighAgo(int ago) => Ctx.HighAgo(ago);
+    protected double LowAgo(int ago) => Ctx.LowAgo(ago);
+    protected double VolumeAgo(int ago) => Ctx.VolumeAgo(ago);
+    protected double DateAgo(int ago) => Ctx.DateAgo(ago);
+    protected double TimeAgo(int ago) => Ctx.TimeAgo(ago);
+    protected double CloseOf(int stream, int ago) => Ctx.CloseOf(stream, ago);
+    protected double OpenOf(int stream, int ago) => Ctx.OpenOf(stream, ago);
+    protected double HighOf(int stream, int ago) => Ctx.HighOf(stream, ago);
+    protected double LowOf(int stream, int ago) => Ctx.LowOf(stream, ago);
+    protected double VolumeOf(int stream, int ago) => Ctx.VolumeOf(stream, ago);
+    protected double DateOf(int stream, int ago) => Ctx.DateOf(stream, ago);
+    protected double TimeOf(int stream, int ago) => Ctx.TimeOf(stream, ago);
+
+    protected SeriesRef Series(PriceSlot slot, int stream, int shift) => new(slot, stream, shift);
+    protected double Average(SeriesRef s, double length) => Ctx.Average(s, length);
+    protected double StdDev(SeriesRef s, double length, double dataType = 1) => Ctx.StdDev(s, length, dataType);
+    protected double Highest(SeriesRef s, double length) => Ctx.Highest(s, length);
+    protected double Lowest(SeriesRef s, double length) => Ctx.Lowest(s, length);
+    protected double HighestDerived(SeriesRef s, string op, double rhs, double length) => Ctx.HighestDerived(s, op, rhs, length);
+    protected double LowestDerived(SeriesRef s, string op, double rhs, double length) => Ctx.LowestDerived(s, op, rhs, length);
+    protected double XAverage(SeriesRef s, double length) => Ctx.XAverage(s, length);
+    protected double BollingerBand(SeriesRef s, double length, double deviations) => Ctx.BollingerBand(s, length, deviations);
+    protected double EntriesToday(double d) => Ctx.EntriesToday(d);
+    protected double BarsSinceEntry() => Ctx.BarsSinceEntry();
+    protected double BarsSinceExit(double n) => Ctx.BarsSinceExit(n);
+    protected double ExitDate(double n) => Ctx.ExitDate(n);
+    protected double LastTradingDate(double monthsAgo) => Ctx.LastTradingDate(monthsAgo);
+    protected double TotalTrades => Ctx.TotalTrades;
+    protected double CurrentContracts => Ctx.CurrentContracts;
+    protected double BigPointValue => Ctx.BigPointValue;
+    protected double PriceScale => Ctx.PriceScale;
+    protected double MinMove => Ctx.MinMove;
+    protected void SetExitOnClose() => Ctx.SetExitOnClose();
+    protected void SetStopMode(bool perContract) => Ctx.SetStopMode(perContract);
+    protected double Summation(SeriesRef s, double length) => Ctx.Summation(s, length);
+    protected double AvgTrueRange(double length) => Ctx.AvgTrueRange(length);
+    protected double TrueRange() => Ctx.TrueRange();
+    protected double KeltnerChannel(SeriesRef s, double length, double factor) => Ctx.KeltnerChannel(s, length, factor);
+    protected double MaxList(params double[] xs) => Ctx.MaxList(xs);
+    protected double MinList(params double[] xs) => Ctx.MinList(xs);
+    protected double Iff(double cond, double a, double b) => Ctx.Iff(cond, a, b);
+    protected double Abs(double x) => Ctx.Abs(x);
+    protected double IntPortion(double x) => Ctx.IntPortion(x);
+    protected double Mod(double a, double b) => Ctx.Mod(a, b);
+    protected double Month(double elDate) => Ctx.Month(elDate);
+    protected double HighD(double n) => Ctx.HighD(n);
+    protected double LowD(double n) => Ctx.LowD(n);
+    protected double CloseD(double n) => Ctx.CloseD(n);
+    protected double OpenD(double n) => Ctx.OpenD(n);
+    protected double OHLCPeriodsAgo(double t, double n, ref double o, ref double h, ref double l, ref double c) => Ctx.OHLCPeriodsAgo(t, n, ref o, ref h, ref l, ref c);
+    protected double OHLCPeriodsAgo2(double t, double n, ref double o, ref double h, ref double l, ref double c) => Ctx.OHLCPeriodsAgo2(t, n, ref o, ref h, ref l, ref c);
+    protected double ExitsToday(double d) => Ctx.ExitsToday(d);
+    protected double PositionProfit(double n) => Ctx.PositionProfit(n);
+    protected void SetStopLoss(double amount) => Ctx.SetStopLoss(amount);
+    protected void SetProfitTarget(double amount) => Ctx.SetProfitTarget(amount);
+    protected void Submit(OrderSide side, string signal, double qty, OrderWhen when, OrderPriceKind kind, double price) => Ctx.Submit(side, signal, qty, when, kind, price);
+    protected void Abort() => Ctx.RequestAbort();
+    protected double Unsupported(string name, int line, int column) { Ctx.Unsupported(name, line, column); return 0; }
+    protected double Undefined(string name) { return Ctx.Undefined(name); }
+    protected bool CrossAbove(double now, double prev, double levelNow, double levelPrev) => now > levelNow && prev <= levelPrev;
+    protected bool CrossBelow(double now, double prev, double levelNow, double levelPrev) => now < levelNow && prev >= levelPrev;
+}
+
+public static class BacktestEngine
+{
+    public static BacktestResult Run(Func<StrategyContext, StrategyBase> factory, Instrument instrument, IReadOnlyList<Bar> data1, IReadOnlyList<Bar>? data2 = null)
+    {
+        var ctx = new StrategyContext(instrument, data1, data2);
+        var strategy = factory(ctx);
+        ctx.Run(strategy);
+        return ctx.Result();
+    }
+}
+
+public static class BarFile
+{
+    public static List<Bar> Load(string path)
+    {
+        var list = new List<Bar>();
+        foreach (var raw in File.ReadLines(path))
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var p = raw.Split(',');
+            if (p.Length < 6) continue;
+            var ds = p[0].Trim().Trim('<', '>', ' ');
+            var ts = p[1].Trim().Trim('<', '>', ' ');
+            if (!DateTime.TryParse(ds + " " + ts, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt)
+                && !DateTime.TryParse(ds + " " + ts, out dt))
+                continue;
+            list.Add(new Bar(dt, Num(p[2]), Num(p[3]), Num(p[4]), Num(p[5]), p.Length > 6 ? Num(p[6]) : 0));
+        }
+        return list;
+    }
+
+    private static double Num(string s)
+    {
+        double.TryParse(s.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v);
+        return v;
+    }
+}

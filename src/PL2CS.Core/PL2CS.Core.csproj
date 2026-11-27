@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>PL2CS.Core</RootNamespace>
+    <AssemblyName>PL2CS.Core</AssemblyName>
+    <Description>PowerLanguage / EasyLanguage front end: lexer, parser, analyzer, and C# generator.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\lib\*.el" LinkBase="lib" />
+  </ItemGroup>
+</Project>
