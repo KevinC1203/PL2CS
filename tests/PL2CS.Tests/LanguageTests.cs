@@ -1,0 +1,85 @@
+using PL2CS.Core;
+using PL2CS.Runtime;
+
+namespace PL2CS.Tests;
+
+public class LanguageTests
+{
+    [Fact]
+    public void Lexer_skips_comments_and_reads_cross()
+    {
+        var diag = new DiagnosticBag();
+        var tokens = new Lexer("""
+            { header }
+            if close cross below in1 then
+                buy("L") 1 contracts next bar at highest(high, 5) stop;
+            """, diag).Lex();
+        Assert.Contains(tokens, t => t.Kind == TokKind.Cross);
+        Assert.Contains(tokens, t => t.Kind == TokKind.Below);
+        Assert.Contains(tokens, t => t.Kind == TokKind.Buy);
+        Assert.DoesNotContain(tokens, t => t.Text.Contains("header"));
+        Assert.Empty(diag.Items);
+    }
+
+    [Fact]
+    public void Parser_reads_numericref_function_and_intrabarpersist()
+    {
+        var diag = new DiagnosticBag();
+        var program = new Parser(new Lexer(StandardLibrary.CloseD2, diag).Lex(), diag).ParseProgram();
+        Assert.False(diag.HasErrors);
+        Assert.Contains(program.Body, s => s is VarDeclStmt);
+        var call = program.Body.OfType<AssignStmt>().Select(a => a.Value).OfType<CallExpr>().First();
+        var name = Assert.IsType<NameExpr>(call.Target);
+        Assert.Equal("OHLCPeriodsAgo2", name.Name);
+        Assert.Equal(6, call.Args.Count);
+    }
+
+    [Fact]
+    public void Unsupported_function_is_an_error_not_zero()
+    {
+        var compiled = PowerLanguageCompiler.Compile("vars: x(0);\nx = NotARealFunction(close, 3);\n");
+        Assert.False(compiled.Success);
+        var d = Assert.Single(compiled.Diagnostics, d => d.Code == "PL0200");
+        Assert.Contains("NotARealFunction", d.Message);
+        Assert.True(d.Position.Line >= 1);
+        Assert.DoesNotContain("return 0", compiled.CSharp);
+    }
+
+    [Fact]
+    public void Codegen_compiles_and_runs_a_cross_strategy()
+    {
+        const string src = """
+            vars: armed(0);
+            if close cross over close[1] then
+                buy("Go") 1 contracts next bar at market;
+            if marketposition = 1 and close < open then
+                sell("Out") this bar on close;
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "CrossDemo" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        var bars = new List<Bar>
+        {
+            new(new DateTime(2024, 1, 2, 9, 0, 0), 10, 11, 9, 10, 1),
+            new(new DateTime(2024, 1, 2, 9, 5, 0), 10, 10, 7, 8, 1),
+            new(new DateTime(2024, 1, 2, 9, 10, 0), 8, 13, 8, 12, 1),
+            new(new DateTime(2024, 1, 2, 9, 15, 0), 12, 12, 8, 9, 1),
+        };
+        var result = compiled.Run(new Instrument { TickSize = 1, PointValue = 1 }, bars);
+        var trade = Assert.Single(result.Trades);
+        Assert.Equal("Go", trade.EntrySignal);
+        Assert.Equal(12, trade.EntryPrice);
+        Assert.Equal("Out", trade.ExitSignal);
+        Assert.Equal(9, trade.ExitPrice);
+    }
+
+    [Fact]
+    public void Ir_export_contains_the_order()
+    {
+        var compiled = PowerLanguageCompiler.Compile(
+            "buy(\"A\") next bar at market;",
+            new CompileOptions { EmitIr = true, ClassName = "IrDemo" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.NotNull(compiled.IrJson);
+        Assert.Contains("\"order\"", compiled.IrJson);
+    }
+}

@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/PL2CS.Core/PL2CS.Core.csproj" />
+  <Project Path="src/PL2CS.Runtime/PL2CS.Runtime.csproj" />
+  <Project Path="src/PL2CS.Cli/PL2CS.Cli.csproj" />
+  <Project Path="tests/PL2CS.Tests/PL2CS.Tests.csproj" />
+</Solution>

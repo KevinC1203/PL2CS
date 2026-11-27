@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>PL2CS.Cli</RootNamespace>
+    <AssemblyName>pl2cs</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>pl2cs</ToolCommandName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PL2CS.Runtime\PL2CS.Runtime.csproj" />
+  </ItemGroup>
+</Project>
