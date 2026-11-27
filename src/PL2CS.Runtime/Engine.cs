@@ -17,11 +17,20 @@ public sealed class Instrument
 {
     public string Symbol { get; init; } = "TX";
     public double TickSize { get; init; } = 1;
+    public double PriceScale { get; init; } = 1;
+    public double MinMove { get; init; } = 1;
+    /// <summary>Cash deducted on each fill. A round turn is two fills.</summary>
+    public double CommissionPerFill { get; init; }
     public double PointValue { get; init; } = 200;
     /// <summary>MultiCharts default is one entry per direction (no pyramiding).</summary>
     public int MaxEntriesPerDirection { get; init; } = 1;
     /// <summary>Re-run the strategy when a secondary series bar closes inside a primary bar.</summary>
-    public bool RecalculateOnData2Close { get; init; } = true;
+    public bool RecalculateOnData2Close { get; init; } = false;
+    /// <summary>
+    /// Signal property "Maximum number of bars study will reference".
+    /// MultiCharts defaults this to 50. The engine reserves at least the detected lookback.
+    /// </summary>
+    public int MinBarsBack { get; init; }
 }
 
 public sealed class Trade
@@ -92,6 +101,9 @@ public sealed class StrategyContext
 
     private int _i = -1;
     private int _pos;
+    private bool _exitOnClose;
+    private bool _stopPerContract;
+    private readonly List<int> _entryBars = [];
     private double _entry;
     private int _entryBar;
     private string _entrySignal = "";
@@ -146,6 +158,7 @@ public sealed class StrategyContext
         _thisClose.Clear();
         _stopAmt = null;
         _targetAmt = null;
+        _exitOnClose = false;
     }
 
     public void Commit()
@@ -157,7 +170,62 @@ public sealed class StrategyContext
 
     public int MarketPosition => _pos > 0 ? 1 : _pos < 0 ? -1 : 0;
     public double EntryPrice => _pos == 0 ? 0 : _entry;
+
+    public double EntryPriceAt(double n)
+    {
+        int k = Math.Max(1, (int)n);
+        return k <= _closed.Count ? _closed[^k].EntryPrice : 0;
+    }
     public double OpenPositionProfit => _pos == 0 ? 0 : (_pos > 0 ? Close - _entry : _entry - Close) * _inst.PointValue * Math.Abs(_pos);
+
+    public double CurrentContracts => Math.Abs(_pos);
+    public double BigPointValue => _inst.PointValue;
+    public double PriceScale => _inst.PriceScale;
+    public double MinMove => _inst.MinMove;
+    public double TotalTrades => _closed.Count;
+
+    public double BarsSinceEntry()
+    {
+        if (_entryBars.Count == 0) return 1_000_000;
+        return _i - _entryBars[^1];
+    }
+
+    public double BarsSinceExit(double n)
+    {
+        int k = Math.Max(1, (int)n);
+        if (k > _exitBars.Count) return 1_000_000;
+        return _i - _exitBars[^k];
+    }
+
+    public double EntriesToday(double elDate)
+    {
+        var day = DecodeElDate(elDate) ?? Bar.Date;
+        return _entryBars.Count(b => _d1[b].Date == day);
+    }
+
+    public double ExitDate(double n)
+    {
+        int k = Math.Max(1, (int)n);
+        if (k > _exitBars.Count) return 0;
+        return ElDate(_d1[_exitBars[^k]].Date);
+    }
+
+    public double LastTradingDate(double monthsAgo)
+    {
+        var today = Bar.Date;
+        int shift = (int)monthsAgo;
+        var month = new DateTime(today.Year, today.Month, 1).AddMonths(-shift);
+        DateTime? last = null;
+        foreach (var b in _d1)
+        {
+            if (b.Date.Year == month.Year && b.Date.Month == month.Month)
+                last = b.Date;
+        }
+        return last == null ? 0 : ElDate(last.Value);
+    }
+
+    public void SetExitOnClose() => _exitOnClose = true;
+    public void SetStopMode(bool perContract) => _stopPerContract = perContract;
 
     public double PositionProfit(double n)
     {
@@ -250,6 +318,46 @@ public sealed class StrategyContext
 
     public double TrueRange() => _i >= 0 && _i < _tr1.Count ? _tr1[_i] : 0;
 
+    public double BollingerBand(SeriesRef s, double length, double deviations) =>
+        Average(s, length) + deviations * StdDev(s, length);
+
+    public double XAverage(SeriesRef s, double length)
+    {
+        int n = Len(length);
+        int end = IndexOf(s.Stream) - s.Shift;
+        if (end < 0) return 0;
+        double alpha = 2.0 / (n + 1.0);
+        double ema = ReadAbs(s.Slot, s.Stream, 0);
+        for (int i = 1; i <= end; i++)
+        {
+            double px = ReadAbs(s.Slot, s.Stream, i);
+            ema += alpha * (px - ema);
+        }
+        return ema;
+    }
+
+    public double HighestDerived(SeriesRef s, string op, double rhs, double length) =>
+        ExtremeDerived(s, op, rhs, length, true);
+
+    public double LowestDerived(SeriesRef s, string op, double rhs, double length) =>
+        ExtremeDerived(s, op, rhs, length, false);
+
+    private double ExtremeDerived(SeriesRef s, string op, double rhs, double length, bool high)
+    {
+        int n = Len(length);
+        int avail = Available(s);
+        if (avail <= 0) return 0;
+        n = Math.Min(n, avail);
+        double m = high ? double.NegativeInfinity : double.PositiveInfinity;
+        for (int k = 0; k < n; k++)
+        {
+            double px = Read(s.Slot, s.Stream, s.Shift + k);
+            px = op == "-" ? px - rhs : px + rhs;
+            m = high ? Math.Max(m, px) : Math.Min(m, px);
+        }
+        return m;
+    }
+
     public double KeltnerChannel(SeriesRef s, double length, double factor)
     {
         int n = Len(length);
@@ -257,8 +365,8 @@ public sealed class StrategyContext
         double avg = Average(s, n);
         var tr = s.Stream <= 1 ? _tr1 : _tr2;
         int idx = IndexOf(s.Stream);
-        double atr = Wilder(tr, idx, n);
-        if (atr == 0 && idx + 1 < n) return 0;
+        if (idx + 1 < n) return 0;
+        double atr = SmaTail(tr, idx, n);
         return avg + factor * atr;
     }
 
@@ -314,11 +422,18 @@ public sealed class StrategyContext
         for (int i = 0; i < _d1.Count; i++)
         {
             _i = i;
-            CurrentBar = Math.Max(0, i + 1 - strategy.MaxBarsBack);
+            int reserve = Math.Max(strategy.MaxBarsBack, _inst.MinBarsBack);
+            CurrentBar = Math.Max(0, i + 1 - reserve);
             if (strategy.MaxBarsBackData2 > 0)
             {
                 int d2i = i < _d2At.Count ? _d2At[i] : -1;
                 if (d2i + 1 < strategy.MaxBarsBackData2) CurrentBar = 0;
+            }
+            bool active = CurrentBar >= 1;
+            if (!active)
+            {
+                next = [];
+                continue;
             }
             BeginPass(false);
             ProcessPending(next, _d1[i]);
@@ -345,6 +460,11 @@ public sealed class StrategyContext
             }
             if (Aborted) break;
             FillThisClose(_d1[i]);
+            if (_exitOnClose && _pos != 0 && (_i + 1 >= _d1.Count || _d1[_i + 1].Date != _d1[i].Date))
+            {
+                var side = _pos > 0 ? OrderSide.Sell : OrderSide.BuyToCover;
+                TryFill(new WorkingOrder { Side = side, Signal = "End of Day Exit", Qty = Math.Abs(_pos), Kind = OrderPriceKind.Market, When = OrderWhen.ThisBarOnClose }, _d1[i].Close, _d1[i]);
+            }
             next = CurrentBar >= 1 ? FinalizeOrders() : [];
             Commit();
         }
@@ -372,7 +492,8 @@ public sealed class StrategyContext
         var list = new List<WorkingOrder>(_generated);
         if (_pos != 0 && _stopAmt is double stop)
         {
-            double dist = stop / (_inst.PointValue * Math.Abs(_pos));
+            double qtyForStop = _stopPerContract ? 1 : Math.Abs(_pos);
+            double dist = stop / (_inst.PointValue * qtyForStop);
             if (_pos > 0)
                 list.Add(MakeExit(OrderSide.Sell, "Stop Loss", RoundPrice(_entry - dist, OrderSide.Sell, OrderPriceKind.Stop), OrderPriceKind.Stop));
             else
@@ -517,9 +638,11 @@ public sealed class StrategyContext
         {
             case OrderSide.Buy:
                 _pos = qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
+                _entryBars.Add(_i);
                 return true;
             case OrderSide.SellShort:
                 _pos = -qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
+                _entryBars.Add(_i);
                 return true;
             case OrderSide.Sell:
             case OrderSide.BuyToCover:
@@ -527,6 +650,7 @@ public sealed class StrategyContext
                 double pnl = od.Side == OrderSide.Sell
                     ? (price - _entry) * _inst.PointValue * q
                     : (_entry - price) * _inst.PointValue * q;
+                pnl -= _inst.CommissionPerFill * 2;
                 _closed.Add(new Trade
                 {
                     EntryTime = _d1[_entryBar].Time,
@@ -555,6 +679,9 @@ public sealed class StrategyContext
         double n = price / tick;
         return (up ? Math.Ceiling(n - 1e-9) : Math.Floor(n + 0.006 + 1e-12)) * tick;
     }
+
+    private double ReadAbs(PriceSlot slot, int stream, int absolute) =>
+        Read(slot, stream, IndexOf(stream) - absolute);
 
     private double Read(PriceSlot slot, int stream, int ago)
     {
@@ -587,6 +714,13 @@ public sealed class StrategyContext
     {
         int idx = IndexOf(s.Stream);
         return Math.Max(0, idx - s.Shift + 1);
+    }
+
+    private static double SmaTail(List<double> tr, int idx, int n)
+    {
+        double sum = 0;
+        for (int k = 0; k < n; k++) sum += tr[idx - k];
+        return sum / n;
     }
 
     private static double Wilder(List<double> tr, int idx, int n)
@@ -750,7 +884,7 @@ public abstract class StrategyBase : IStrategy
     protected double CurrentDate => Ctx.CurrentDate;
     protected double CurrentBar => Ctx.CurrentBar;
     protected double MarketPosition => Ctx.MarketPosition;
-    protected double EntryPrice => Ctx.EntryPrice;
+    protected double EntryPrice(double n) => n <= 0 ? Ctx.EntryPrice : Ctx.EntryPriceAt(n);
     protected double OpenPositionProfit => Ctx.OpenPositionProfit;
 
     protected double CloseAgo(int ago) => Ctx.CloseAgo(ago);
@@ -773,6 +907,22 @@ public abstract class StrategyBase : IStrategy
     protected double StdDev(SeriesRef s, double length, double dataType = 1) => Ctx.StdDev(s, length, dataType);
     protected double Highest(SeriesRef s, double length) => Ctx.Highest(s, length);
     protected double Lowest(SeriesRef s, double length) => Ctx.Lowest(s, length);
+    protected double HighestDerived(SeriesRef s, string op, double rhs, double length) => Ctx.HighestDerived(s, op, rhs, length);
+    protected double LowestDerived(SeriesRef s, string op, double rhs, double length) => Ctx.LowestDerived(s, op, rhs, length);
+    protected double XAverage(SeriesRef s, double length) => Ctx.XAverage(s, length);
+    protected double BollingerBand(SeriesRef s, double length, double deviations) => Ctx.BollingerBand(s, length, deviations);
+    protected double EntriesToday(double d) => Ctx.EntriesToday(d);
+    protected double BarsSinceEntry() => Ctx.BarsSinceEntry();
+    protected double BarsSinceExit(double n) => Ctx.BarsSinceExit(n);
+    protected double ExitDate(double n) => Ctx.ExitDate(n);
+    protected double LastTradingDate(double monthsAgo) => Ctx.LastTradingDate(monthsAgo);
+    protected double TotalTrades => Ctx.TotalTrades;
+    protected double CurrentContracts => Ctx.CurrentContracts;
+    protected double BigPointValue => Ctx.BigPointValue;
+    protected double PriceScale => Ctx.PriceScale;
+    protected double MinMove => Ctx.MinMove;
+    protected void SetExitOnClose() => Ctx.SetExitOnClose();
+    protected void SetStopMode(bool perContract) => Ctx.SetStopMode(perContract);
     protected double Summation(SeriesRef s, double length) => Ctx.Summation(s, length);
     protected double AvgTrueRange(double length) => Ctx.AvgTrueRange(length);
     protected double TrueRange() => Ctx.TrueRange();

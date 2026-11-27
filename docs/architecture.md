@@ -15,12 +15,12 @@ Algo_Trader should take `IStrategy` and `IPowerLanguageCompiler` from `PL2CS.Run
 ## Pipeline
 
 1. **Lexer** (`PL2CS.Core.Lexer`). PowerLanguage is case-insensitive. `//` and `{…}` comments are trivia. `<>`, `<=`, `>=` are single tokens. `buy` / `sellshort` / `buytocover`, `cross` / `crosses`, `above` / `over` / `below` / `under`, and `of` are keywords.
-2. **Parser.** Recursive descent. `=` is assignment at the start of a statement and equality inside an expression. Orders accept a signal, a quantity, `next bar at market|stop|limit`, and `this bar on close`.
-3. **Analyzer.** Declared variables, implicit `Value1`–`Value99` and `Condition1`–`Condition99`, and unknown calls. An unknown function is diagnostic `PL0200` at the call's line and column. Codegen does not run when any error is present, so nothing falls through as zero.
+2. **Parser.** Recursive descent. `=` is assignment at the start of a statement and equality inside an expression. `[...]` attributes are skipped. Orders accept a signal, a quantity, `next bar at <price> stop|limit` (the `at` is optional), `next bar of open` as a market order, and `this bar on close`. `highest(high - 2, length)` is a derived extreme, not a series name.
+3. **Analyzer.** Declared variables, implicit `Value1`–`Value99` and `Condition1`–`Condition99`, and unknown calls. An unknown function is diagnostic `PL0200`. A bare name that is not a variable, price, or built-in is `PL0300`. Codegen does not run when any error is present, so nothing falls through as zero.
 4. **Generator.** One sealed class in `PL2CS.Generated` deriving from `StrategyBase`. Library functions such as `lib/` become private methods. `OHLCPeriodsAgo2` passes `numericref` arguments with `ref`. `--ir` writes a JSON dump of the AST for inspection.
 5. **Roslyn host** (`RoslynPowerLanguageCompiler`) emits the class in memory and returns a factory `(StrategyContext) → StrategyBase`.
 
-`MaxBarsBack` is the maximum constant length argument of `Average`, `StdDev`, `Highest`, `Lowest`, `KeltnerChannel`, `Summation`, plus any constant bars-ago on that series. The same walk is done per `of dataN` stream.
+`MaxBarsBack` is the maximum constant length argument of `Average`, `StdDev`, `Highest`, `Lowest`, `KeltnerChannel`, `BollingerBand`, `XAverage`, `Summation`, plus any constant bars-ago on that series. The same walk is done per `of dataN` stream. A signal's strategy property "Maximum number of bars study will reference" defaults to 50 in MultiCharts; `Instrument.MinBarsBack` applies that floor. The detected lookback wins when it is larger.
 
 ## Runtime
 
@@ -28,7 +28,7 @@ Algo_Trader should take `IStrategy` and `IPowerLanguageCompiler` from `PL2CS.Run
 
 - A `NumVar` commits at the end of the primary bar. `var[n]` reads committed history. At the start of a bar every variable reloads from that history.
 - A Data2 bar whose close falls strictly after the previous Data1 close and at or before the current Data1 close triggers another pass. Non-`intrabarpersist` variables reload again. `intrabarpersist` variables keep the value written by the earlier pass. Only the last pass submits orders.
-- `CurrentBar` is `max(0, barIndex + 1 - MaxBarsBack)`. It is also forced to 0 until Data2 has its own `MaxBarsBack` bars. `Submit` drops orders while `CurrentBar < 1`, but the script still runs so series warm up. This is why 's `currentbar - sp1 < x` with `sp1` still 0 arms `` on 2024-11-04 and then goes quiet: after `MaxBarsBack` (50) the bar number is small enough to pass, and a few dozen bars later it is not.
+- `CurrentBar` is `max(0, barIndex + 1 - reserve)`, where `reserve` is the larger of the detected lookback and `Instrument.MinBarsBack`. It is also forced to 0 until Data2 itself has its detected lookback bars (an `Average(..., 240)` on Data2 reserves 240 Data2 bars, not an extra pad). The script does not run on those reserved bars, matching MultiCharts' "bars are skipped before calculation." A variable left at its initial 0 therefore still satisfies `currentbar - sp < length` on the first active bars. That is how  arms `` and how `` arms `L2` on 2025-11-28 09:45 when the floor is the default 50.
 
 ### Fills
 
@@ -51,7 +51,7 @@ long stop  = entry - distance
 short stop = entry + distance
 ```
 
-'s ` * 3.5 * 200` is therefore `3.5 * ATR` points when the point value is 200 and the position is one contract. `AvgTrueRange` is the simple mean of true range. The  stop prices (for example  floored to ) match that definition and do not match Wilder's smoothing. `KeltnerChannel(price, length, factor)` is `Average(price, length) + factor * WilderATR(length)` on the same stream. The Wilder band is what makes the 2026-03-05  long condition true; the SMA band is 14 points too low.
+'s ` * 3.5 * 200` is therefore `3.5 * ATR` points when the point value is 200 and the position is one contract. `AvgTrueRange` and the ATR inside `KeltnerChannel` are the simple mean of true range. `BollingerBand(price, length, deviations)` is `Average + deviations * StdDev` with the population divisor. `XAverage` is the exponential average seeded with the first price and smoothing factor `2 / (length + 1)`. `setstopcontract` divides the dollar stop by point value once; `setstopposition` (the default) divides by point value times contracts. `setexitonclose` flattens at the close of the last bar of the session. Each fill deducts `Instrument.CommissionPerFill`; a round turn is two fills. Batch 2 reports use 625 per fill.
 
 ### Tick rounding
 
@@ -96,11 +96,28 @@ if  = 0 and c < (c[1] + c[2]) / 2 and c > HH
 
 Replacing `c > HH` with the commented `close - in8 > 150` fires on 2026-01-07, before the workbook's first trade. The engine therefore keeps the source as written.
 
-What does match on this strategy:
+A follow-up check asked whether waiting for 251 Data2 bars (the 240-bar average plus 11), leaving `HH` at 0 on that first partial day, and recalculating when Data2 closes would reproduce all 60 closed trades. It does not. Forcing the gate to the 251st 56-minute bar (2026-01-09 13:25) makes `HH` stay 0, so `` is true and the published 13:46 short appears, and the next 29 fills match. One bar earlier or later and the prefix is gone. MultiCharts' own rule for `Average(close of data2, 240)` is to reserve 240 bars of that series, not 251, and turning Data2 recalculation on drops the prefix. The 11-bar pad is not applied.
 
-- The still-open trade 61: Buy, 2026-10-12 09:20, , 2 contracts.
-- Closed-trade net profit ****, the same currency total as the 60 closed workbook rows, on a different 64-trade path.
-- `Ncontract` is 2 only when `PositionProfit(1) > 0`.
-- Same-bar market entry at the open and `BuyToCover this bar on close` at the close.
+With the detected 240-bar Data2 reserve the engine produces 72 closed trades and net . None of the 60 workbook rows match in order. The still-open trade 61 does: Buy, 2026-10-12 09:20, , 2 contracts. `Ncontract` is 2 only when `PositionProfit(1) > 0`. A same-bar market entry at the open and `BuyToCover this bar on close` at the close stay one round trip.
 
  (35/35, net ) and  (22/22, net ) match the workbooks fill for fill, including signal names.
+
+## Batch 2
+
+`pl2cs verify --batch2 <dir>` reads the English workbooks. The trade list is the sheet named "List of Trades", not the first sheet (that sheet is the cancelled Strategy Analysis export). Dates and times are Excel serials. A price above 20000 is left as a price.
+
+| Strategy | Data | MC | Engine |
+| --- | --- | --- | --- |
+| `` | TX 60-minute, point 200, 625 per fill | 36 closed, net 404,400 | 1/36 fill-by-fill, 36 closed, net 385,800. The matched trade is L2 2025-11-28 10:45 @ 27666 → S5 2025-12-01 10:45 @ 27501. Its engine profit is −34,250, the workbook net (gross −1,250). The next engine trade is an L5 the workbook does not have. |
+| `os` | TX 14-minute, point 200, 625 per fill | 17 closed, net −18,250 | 2/17 fill-by-fill, 17 closed, net 179,750. The two matched shorts are Sin4 2026-03-31 and Sin4 2026-06-26, including the `ld` exit prices. |
+| `` | TE 15-minute, point 4,000, tick 0.05, 625 per fill | 33 closed, net 2,179,750 | 0/33 in order, 33 closed, net 2,042,950. The first workbook trade is Buy 2025-09-30 13:00 @ 1519.45. The engine, which starts once `XAverage(L[1], 270)` has 271 bars, buys on 2025-09-18. Later shorts land on the same bars (2025-11-14 10:00 @ 1631.25, 2025-11-18 10:45 @ 1606.15) but not as a prefix. `highd2` is the daily high from the same calendar split as `CloseD2`. |
+| `` | TX 5-minute, point 200, 625 per fill | 87 closed, net −433,350 | Does not run. The study calls user functions that are not in the upload. |
+
+Missing from the KV study, reported instead of being compiled as 0:
+
+- `_KVfEntryH_` and `_KVfEntryL_` (zero-argument, used as the trail extremes)
+- `_KVfTradedate_(date, time)`
+- `_KVfRevStrategyProcess_(condition, region, rev, affect, rh, rl, sig, sigS, flag)` — the by-ref signal engine
+- `_KVfFindclosedate_(date)` — the one workbook row with "End of Day Exit" depends on this
+
+`tl_new` / `tl_setcolor` are inside a block comment and are not required to run the orders.

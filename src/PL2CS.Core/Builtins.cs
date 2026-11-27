@@ -13,14 +13,19 @@ public static class Builtins
         "abs", "intportion", "round", "sign", "sgn", "square", "squareroot",
         "summation", "xaverage", "truerange", "typicalprice",
         "marketposition", "entryprice", "currentbar", "currentdate",
-        "setstoploss", "setprofittarget",
+        "setstoploss", "setprofittarget", "setstopposition", "setstopcontract", "setexitonclose",
+        "bollingerband", "absvalue", "intportion",
+        "totaltrades", "barssinceentry", "barssinceexit", "entriestoday", "entriesToday",
+        "exitdate", "currentcontracts", "bigpointvalue", "pricescale", "minmove",
+        "highd2", "lowd2", "opend2", "ld", "ifflogic",
+        "openpositionprofit",
     };
 
     /// <summary>Argument index that is a price series, or -1.</summary>
     public static int SeriesArg(string name) => name.ToLowerInvariant() switch
     {
         "average" or "avg" or "stddev" or "standarddev" or "highest" or "lowest"
-            or "summation" or "xaverage" or "keltnerchannel" => 0,
+            or "summation" or "xaverage" or "keltnerchannel" or "bollingerband" => 0,
         _ => -1
     };
 
@@ -30,6 +35,7 @@ public static class Builtins
         "average" or "avg" or "stddev" or "standarddev" or "highest" or "lowest"
             or "summation" or "xaverage" or "keltnerchannel" => 1,
         "avgtruerange" or "atr" => 0,
+        "bollingerband" => 1,
         _ => -1
     };
 

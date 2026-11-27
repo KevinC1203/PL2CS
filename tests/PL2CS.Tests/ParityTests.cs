@@ -11,7 +11,7 @@ public class ParityTests
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             return;
 
-        var inst = new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200 };
+        var inst = new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200, MinBarsBack = 50 };
         var compiler = new RoslynPowerLanguageCompiler();
 
         var ob = Run(compiler, inst, dir, "", "TX~ 14 min.txt", null, "TX~   績效報告.xlsx", open: false);

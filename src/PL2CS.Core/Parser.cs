@@ -30,6 +30,8 @@ public sealed class Parser
 
     private Stmt ParseStmt()
     {
+        if (Check(TokKind.LBracket))
+            return ParseAttribute();
         if (Check(TokKind.Vars) || Check(TokKind.Inputs) || Check(TokKind.Arrays))
             return ParseDecls();
         if (Check(TokKind.If)) return ParseIf();
@@ -41,6 +43,15 @@ public sealed class Parser
             return ParseOrder();
         if (Check(TokKind.Semi)) { var p = Advance(); return new EmptyStmt(Span1(p)); }
         return ParseAssignOrExpr();
+    }
+
+    private Stmt ParseAttribute()
+    {
+        var start = Advance();
+        while (!Check(TokKind.RBracket) && !Check(TokKind.Eof)) Advance();
+        if (Check(TokKind.RBracket)) Advance();
+        else _diag.Error("PL0109", "Unterminated attribute '[...]'.", start.Pos);
+        return new EmptyStmt(Span1(start));
     }
 
     private Stmt ParseDecls()
@@ -179,10 +190,18 @@ public sealed class Parser
         {
             Advance();
             Expect(TokKind.Bar, "'bar'");
-            if (Check(TokKind.At))
+            if (Check(TokKind.Of))
             {
                 Advance();
+                if (Check(TokKind.Ident)) Advance();
+                kind = OrderPriceKind.Market;
+            }
+            else
+            {
+                if (Check(TokKind.At)) Advance();
                 if (Check(TokKind.Market)) { Advance(); kind = OrderPriceKind.Market; }
+                else if (Check(TokKind.Stop) || Check(TokKind.Limit) || Check(TokKind.Semi) || Check(TokKind.Eof))
+                    _diag.Error("PL0103", "Expected a price before stop/limit.", Peek.Pos);
                 else
                 {
                     price = ParseExpr();
@@ -191,7 +210,6 @@ public sealed class Parser
                     else _diag.Error("PL0103", "Expected 'stop', 'limit', or 'market' after the order price.", Peek.Pos);
                 }
             }
-            else if (Check(TokKind.Market)) { Advance(); kind = OrderPriceKind.Market; }
         }
         else
         {

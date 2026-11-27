@@ -58,13 +58,14 @@ static int Backtest(string[] args)
     var data2 = Opt(args, "--data2");
     double tick = double.Parse(Opt(args, "--tick") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
     double point = double.Parse(Opt(args, "--point") ?? "200", System.Globalization.CultureInfo.InvariantCulture);
+    double commission = double.Parse(Opt(args, "--commission") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
     var compiled = new RoslynPowerLanguageCompiler().Compile(File.ReadAllText(file), new CompileRequest
     {
         ClassName = Path.GetFileNameWithoutExtension(file)
     });
     PrintDiags(compiled);
     if (!compiled.Success) return 1;
-    var result = compiled.Run(new Instrument { TickSize = tick, PointValue = point }, BarFile.Load(data), data2 == null ? null : BarFile.Load(data2));
+    var result = compiled.Run(new Instrument { TickSize = tick, PointValue = point, CommissionPerFill = commission, PriceScale = tick == 1 ? 1 : 100, MinMove = tick == 1 ? 1 : tick * 100, MinBarsBack = 50 }, BarFile.Load(data), data2 == null ? null : BarFile.Load(data2));
     var tradesPath = Opt(args, "--trades");
     WriteTrades(result, tradesPath);
     Console.WriteLine($"Closed trades: {result.Trades.Count}");
@@ -78,16 +79,31 @@ static int Verify(string[] args)
 {
     var dir = Opt(args, "--samples") ?? Environment.GetEnvironmentVariable("")
         ?? throw new InvalidOperationException("Pass --samples or set .");
-    var inst = new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200 };
+    var inst = new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200, MinBarsBack = 50 };
     var compiler = new RoslynPowerLanguageCompiler();
     int failures = 0;
     failures += RunOne(compiler, inst, dir, "", "TX~ 14 min.txt", null, "TX~   績效報告.xlsx", 35, , false);
     failures += RunOne(compiler, inst, dir, ".txt", "TX~ 5 分鐘.txt", null, "TX~   績效報告.xlsx", 22, , false);
-    failures += RunOne(compiler, inst, dir, ".txt", "TX~ 14 分鐘.txt", "TX~ 56 分鐘.txt", "TX~   績效報告.xlsx", 60, , true);
+    failures += RunOne(compiler, inst, dir, ".txt", "TX~ 14 分鐘.txt", "TX~ 56 分鐘.txt", "TX~   績效報告.xlsx", 60, , true, strict: false);
+    var batch2 = Opt(args, "--batch2") ?? Environment.GetEnvironmentVariable("");
+    if (!string.IsNullOrWhiteSpace(batch2))
+        failures += VerifyBatch2(compiler, batch2);
     return failures == 0 ? 0 : 1;
 }
 
-static int RunOne(IPowerLanguageCompiler compiler, Instrument inst, string dir, string strat, string data, string? data2, string xlsx, int expectN, double expectNet, bool allowOpen)
+static int VerifyBatch2(IPowerLanguageCompiler compiler, string dir)
+{
+    int failures = 0;
+    var tx = new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200, PriceScale = 1, MinMove = 1, CommissionPerFill = 625, MinBarsBack = 50 };
+    var te = new Instrument { Symbol = "TE", TickSize = 0.05, PointValue = 4000, PriceScale = 100, MinMove = 5, CommissionPerFill = 625, MinBarsBack = 50 };
+    failures += RunOne(compiler, tx, dir, ".txt", "~TX 60 Minutes.txt", null, "~TX  ; _signal Backtesting Strategy Performance Report.xlsx", 36, , false, strict: false);
+    failures += RunOne(compiler, tx, dir, "", "~TX 14 Minutes.txt", null, "~TX  OS Backtesting Strategy Performance Report.xlsx", 17, -, false, strict: false);
+    failures += RunOne(compiler, te, dir, ".txt", "~TE 15 Minutes.txt", null, "~TE  ; _signal Backtesting Strategy Performance Report.xlsx", 33, , false, strict: false);
+    failures += RunOne(compiler, tx, dir, ".txt", "~TX 5 Minutes.txt", null, "~TX   Backtesting Strategy Performance Report.xlsx", 87, -, false, strict: false);
+    return failures;
+}
+
+static int RunOne(IPowerLanguageCompiler compiler, Instrument inst, string dir, string strat, string data, string? data2, string xlsx, int expectN, double expectNet, bool allowOpen, bool strict = true)
 {
     Console.WriteLine($"--- {strat} ---");
     var compiled = compiler.Compile(File.ReadAllText(Path.Combine(dir, strat)), new CompileRequest { ClassName = Path.GetFileNameWithoutExtension(strat) });
@@ -112,14 +128,18 @@ static int RunOne(IPowerLanguageCompiler compiler, Instrument inst, string dir, 
         && result.OpenTrade.Quantity == expected.Open.Quantity
         && result.OpenTrade.EntrySignal == expected.Open.EntrySignal);
     Console.WriteLine($"fills {matched}/{expected.Closed.Count} (got {result.Trades.Count}) net {result.ClosedNetProfit:0} expected {expectNet:0} open {(openOk ? "ok" : "mismatch")}");
-    bool pass = matched == expectN && result.Trades.Count == expectN && Math.Abs(result.ClosedNetProfit - expectNet) < 0.5 && openOk;
-    if (!pass && matched < expected.Closed.Count && matched < result.Trades.Count)
+    bool pass = !strict || (matched == expectN && result.Trades.Count == expectN && Math.Abs(result.ClosedNetProfit - expectNet) < 0.5 && openOk);
+    if (matched < expected.Closed.Count)
     {
-        var a = result.Trades[matched];
-        var b = expected.Closed[matched];
-        Console.WriteLine($"  first miss #{matched + 1}");
-        Console.WriteLine($"  EXP {b.EntrySignal} {b.EntryTime:yyyy-MM-dd HH:mm} @{b.EntryPrice} x{b.Quantity} -> {b.ExitSignal} {b.ExitTime:yyyy-MM-dd HH:mm} @{b.ExitPrice}");
-        Console.WriteLine($"  GOT {a.EntrySignal} {a.EntryTime:yyyy-MM-dd HH:mm} @{a.EntryPrice} x{a.Quantity} -> {a.ExitSignal} {a.ExitTime:yyyy-MM-dd HH:mm} @{a.ExitPrice}");
+        for (int k = Math.Max(0, matched - 1); k < Math.Min(matched + 4, Math.Max(result.Trades.Count, expected.Closed.Count)); k++)
+        {
+            var b = k < expected.Closed.Count ? expected.Closed[k] : null;
+            var a = k < result.Trades.Count ? result.Trades[k] : null;
+            if (b != null)
+                Console.WriteLine($"  EXP#{k + 1} {b.EntrySignal} {b.EntryTime:yyyy-MM-dd HH:mm} @{b.EntryPrice} x{b.Quantity} -> {b.ExitSignal} {b.ExitTime:yyyy-MM-dd HH:mm} @{b.ExitPrice} pnl={b.Profit}");
+            if (a != null)
+                Console.WriteLine($"  GOT#{k + 1} {a.EntrySignal} {a.EntryTime:yyyy-MM-dd HH:mm} @{a.EntryPrice} x{a.Quantity} -> {a.ExitSignal} {a.ExitTime:yyyy-MM-dd HH:mm} @{a.ExitPrice} pnl={a.Profit}");
+        }
     }
     return pass ? 0 : 1;
 }

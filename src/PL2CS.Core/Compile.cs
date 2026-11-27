@@ -181,6 +181,14 @@ public static class PowerLanguageCompiler
             case CrossExpr c:
                 CheckExpr(c.Left, symbols, fns, diag);
                 CheckExpr(c.Right, symbols, fns, diag); break;
+            case NameExpr n:
+                if (!symbols.ContainsKey(n.Name) && !IsKnownName(n.Name) && !Builtins.IsValueName(n.Name)
+                    && !Builtins.Names.Contains(n.Name)
+                    && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
+                    diag.Error("PL0300",
+                        $"'{n.Name}' is not declared. PL2CS does not treat a missing function as 0.",
+                        n.Span.Start);
+                break;
             case CallExpr c2:
                 CheckExpr(c2.Target, symbols, fns, diag);
                 foreach (var a in c2.Args) CheckExpr(a, symbols, fns, diag); break;
