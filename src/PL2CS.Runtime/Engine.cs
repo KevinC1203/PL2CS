@@ -101,6 +101,9 @@ public sealed class StrategyContext
 
     private int _i = -1;
     private int _pos;
+    private double[] _path = [];
+    private int _entrySeg = -1;
+    private double _entryCursor;
     private bool _exitOnClose;
     private bool _stopPerContract;
     private readonly List<int> _entryBars = [];
@@ -376,7 +379,17 @@ public sealed class StrategyContext
     public double Abs(double x) => Math.Abs(x);
     public double IntPortion(double x) => Math.Truncate(x);
     public double Mod(double a, double b) => b == 0 ? 0 : a - b * Math.Floor(a / b);
-    public double Month(double elDate) => (Math.Floor(elDate) / 100) % 100;
+    /// <summary>
+    /// EasyLanguage <c>Month(date)</c>. <c>Date</c> is YYYMMDD (years since 1900), so the
+    /// month is the middle pair. Integer division is required: <c>1260708 / 100 % 100</c> is 7,
+    /// while the same operations in floating point leave the day as a fraction (7.08).
+    /// </summary>
+    public double Month(double elDate)
+    {
+        int n = (int)Math.Truncate(elDate);
+        if (n < 0) n = -n;
+        return (n / 100) % 100;
+    }
 
     public double HighD(double daysAgo) => Daily((int)daysAgo, 'H');
     public double LowD(double daysAgo) => Daily((int)daysAgo, 'L');
@@ -436,7 +449,9 @@ public sealed class StrategyContext
                 continue;
             }
             BeginPass(false);
-            ProcessPending(next, _d1[i]);
+            var incoming = next.ToList();
+            var book = CaptureBook();
+            ProcessPending(incoming, _d1[i], armStops: false);
             if (Aborted) break;
 
             var events = Data2Events(i);
@@ -459,6 +474,14 @@ public sealed class StrategyContext
                 strategy.OnBar();
             }
             if (Aborted) break;
+            // The script runs at the close and arms SetStopLoss / SetProfitTarget. Those
+            // special orders are then applied to the path after the entry, and an entry
+            // stop that was skipped while the position was open can fill after the exit.
+            if (_entrySeg >= 0 && (_stopAmt != null || _targetAmt != null))
+            {
+                RestoreBook(book);
+                ProcessPending(incoming, _d1[i], armStops: true);
+            }
             FillThisClose(_d1[i]);
             if (_exitOnClose && _pos != 0 && (_i + 1 >= _d1.Count || _d1[_i + 1].Date != _d1[i].Date))
             {
@@ -490,6 +513,12 @@ public sealed class StrategyContext
     private List<WorkingOrder> FinalizeOrders()
     {
         var list = new List<WorkingOrder>(_generated);
+        AppendProtective(list);
+        return list;
+    }
+
+    private void AppendProtective(List<WorkingOrder> list, bool includeTarget = true)
+    {
         if (_pos != 0 && _stopAmt is double stop)
         {
             double qtyForStop = _stopPerContract ? 1 : Math.Abs(_pos);
@@ -499,7 +528,7 @@ public sealed class StrategyContext
             else
                 list.Add(MakeExit(OrderSide.BuyToCover, "Stop Loss", RoundPrice(_entry + dist, OrderSide.BuyToCover, OrderPriceKind.Stop), OrderPriceKind.Stop));
         }
-        if (_pos != 0 && _targetAmt is double tgt)
+        if (includeTarget && _pos != 0 && _targetAmt is double tgt)
         {
             double dist = tgt / (_inst.PointValue * Math.Abs(_pos));
             if (_pos > 0)
@@ -507,7 +536,30 @@ public sealed class StrategyContext
             else
                 list.Add(MakeExit(OrderSide.BuyToCover, "Profit Target", RoundPrice(_entry - dist, OrderSide.BuyToCover, OrderPriceKind.Limit), OrderPriceKind.Limit));
         }
-        return list;
+    }
+
+    private readonly record struct BookSnap(int Pos, double Entry, int EntryBar, string Signal, int Qty, int Closed, int Entries, int Exits);
+
+    private BookSnap CaptureBook() => new(_pos, _entry, _entryBar, _entrySignal, _entryQty, _closed.Count, _entryBars.Count, _exitBars.Count);
+
+    private void RestoreBook(BookSnap s)
+    {
+        _pos = s.Pos;
+        _entry = s.Entry;
+        _entryBar = s.EntryBar;
+        _entrySignal = s.Signal;
+        _entryQty = s.Qty;
+        if (_closed.Count > s.Closed) _closed.RemoveRange(s.Closed, _closed.Count - s.Closed);
+        if (_entryBars.Count > s.Entries) _entryBars.RemoveRange(s.Entries, _entryBars.Count - s.Entries);
+        if (_exitBars.Count > s.Exits) _exitBars.RemoveRange(s.Exits, _exitBars.Count - s.Exits);
+    }
+
+    private void ArmProtective(List<WorkingOrder> pending)
+    {
+        pending.RemoveAll(o => o.Signal is "Stop Loss" or "Profit Target");
+        // Profit-target amounts are often marked off the close, so they belong to the
+        // next bar. The stop distance is known at the fill and can exit on the rest of this bar.
+        AppendProtective(pending, includeTarget: false);
     }
 
     private WorkingOrder MakeExit(OrderSide side, string signal, double price, OrderPriceKind kind) => new()
@@ -526,12 +578,14 @@ public sealed class StrategyContext
             TryFill(od, bar.Close, bar);
     }
 
-    private void ProcessPending(List<WorkingOrder> orders, Bar bar)
+    private void ProcessPending(List<WorkingOrder> orders, Bar bar, bool armStops)
     {
+        _entrySeg = -1;
         var pending = new List<WorkingOrder>(orders);
         double o = bar.Open, h = bar.High, l = bar.Low, c = bar.Close;
         bool upFirst = (h - o) < (o - l);
         var path = upFirst ? new[] { o, h, l, c } : new[] { o, l, h, c };
+        _path = path;
 
         var openHits = new List<(int pri, int idx, WorkingOrder od)>();
         for (int i = 0; i < pending.Count; i++)
@@ -553,15 +607,25 @@ public sealed class StrategyContext
         foreach (var hit in openHits)
         {
             if (!used.Add(hit.idx)) continue;
-            if (TryFill(hit.od, o, bar)) { /* filled */ }
+            if (TryFill(hit.od, o, bar)) NoteEntry(hit.od, 0, o);
         }
         pending = pending.Where((od, idx) => !used.Contains(idx)).ToList();
+        if (armStops && _entryBar == _i && _pos != 0) ArmProtective(pending);
 
         for (int s = 0; s < path.Length - 1; s++)
-            Walk(pending, path[s], path[s + 1], bar);
+            Walk(pending, path[s], path[s + 1], bar, s, armStops);
     }
 
-    private void Walk(List<WorkingOrder> pending, double a, double b, Bar bar)
+    private void NoteEntry(WorkingOrder od, int seg, double price)
+    {
+        if (od.Side is OrderSide.Buy or OrderSide.SellShort)
+        {
+            _entrySeg = seg;
+            _entryCursor = price;
+        }
+    }
+
+    private void Walk(List<WorkingOrder> pending, double a, double b, Bar bar, int seg = -1, bool armStops = false)
     {
         if (Math.Abs(a - b) < 1e-12) return;
         double cursor = a;
@@ -601,7 +665,12 @@ public sealed class StrategyContext
             }
             if (best < 0) break;
             var chosen = pending[best];
-            if (TryFill(chosen, hitPx, bar)) pending.RemoveAt(best);
+            if (TryFill(chosen, hitPx, bar))
+            {
+                if (seg >= 0) NoteEntry(chosen, seg, hitPx);
+                pending.RemoveAt(best);
+                if (armStops && chosen.Side is OrderSide.Buy or OrderSide.SellShort) ArmProtective(pending);
+            }
             else pending.RemoveAt(best);
             cursor = hitPx;
         }

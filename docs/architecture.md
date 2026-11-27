@@ -43,7 +43,9 @@ Market orders fill at the open. A stop or limit that is already through the open
 
 `this bar on close` is filled at the close after `OnBar` returns, before the next bar's open. An entry filled at the open and a cover sent `this bar on close` are one round trip. `MarketPosition` during the script includes the open fill and does not yet include the close fill. That is why ``'s ` = marketposition` records the position that was live at the close calculation, and a same-bar cover does not clear it until the following bar.
 
-`SetStopLoss(amount)` and `SetProfitTarget(amount)` are cleared at the start of every pass. If the script calls them and a position is open, the engine adds one protective order for the next bar:
+`SetStopLoss(amount)` and `SetProfitTarget(amount)` are cleared at the start of every pass. If the script calls them and a position is open, the engine adds one protective order for the next bar. `SetStopLoss` is also checked on the entry bar, along the path that remains after the fill. `SetProfitTarget` is not: the amount is computed at the close (`OpenPositionProfit` is a close mark), so it cannot be filled on the bar that computed it.
+
+On that entry-bar path a stop can flatten the position and an entry stop that was already working can fill afterwards. The stop then rearms from the new entry price for whatever path is left. That is the 2026-07-31 `` sequence: L2 at 43491 is stopped at 43291 on the way down, then L5 at 43493 fills as price returns to the close. `os` on 2026-07-27 sells at the open 43235 and covers at 43675 on the same bar because the high is 43690.
 
 ```
 distance = amount / (PointValue * contracts)
@@ -106,11 +108,13 @@ With the detected 240-bar Data2 reserve the engine produces 72 closed trades and
 
 `pl2cs verify --batch2 <dir>` reads the English workbooks. The trade list is the sheet named "List of Trades", not the first sheet (that sheet is the cancelled Strategy Analysis export). Dates and times are Excel serials. A price above 20000 is left as a price.
 
+`Month(date)` reads the middle pair of the EasyLanguage date with integer division. `1260708 / 100 % 100` is 7. The same operations in floating point leave the day as a fraction, so July 8 is 7.08 and `month(date) <> 7` is true all month. `os` and `` both gate a signal with that test (`Sin4`, `S5`).
+
 | Strategy | Data | MC | Engine |
 | --- | --- | --- | --- |
-| `` | TX 60-minute, point 200, 625 per fill | 36 closed, net 404,400 | 1/36 fill-by-fill, 36 closed, net 385,800. The matched trade is L2 2025-11-28 10:45 @ 27666 → S5 2025-12-01 10:45 @ 27501. Its engine profit is −34,250, the workbook net (gross −1,250). The next engine trade is an L5 the workbook does not have. |
-| `os` | TX 14-minute, point 200, 625 per fill | 17 closed, net −18,250 | 2/17 fill-by-fill, 17 closed, net 179,750. The two matched shorts are Sin4 2026-03-31 and Sin4 2026-06-26, including the `ld` exit prices. |
-| `` | TE 15-minute, point 4,000, tick 0.05, 625 per fill | 33 closed, net 2,179,750 | 0/33 in order, 33 closed, net 2,042,950. The first workbook trade is Buy 2025-09-30 13:00 @ 1519.45. The engine, which starts once `XAverage(L[1], 270)` has 271 bars, buys on 2025-09-18. Later shorts land on the same bars (2025-11-14 10:00 @ 1631.25, 2025-11-18 10:45 @ 1606.15) but not as a prefix. `highd2` is the daily high from the same calendar split as `CloseD2`. |
+| `` | TX 60-minute, point 200, 625 per fill | 36 closed, net 404,400 | **1/36** fill-by-fill, 39 closed, net 274,450. Trade 1 matches: L2 2025-11-28 10:45 @ 27666 → S5 2025-12-01 10:45 @ 27501 (profit −34,250 with the 1,250 round turn). The next engine trade is L5 2025-12-16 13:45 @ 27764. On the signal bar 12:45, close 27742 crosses above `in5` 27615.995 (prior close 27558) and `highest(high, 3)` is 27764, which the 13:45 bar trades through (high 27779). MultiCharts' next entry is L7 2025-12-23 09:45 @ 28391. |
+| `os` | TX 14-minute, point 200, 625 per fill | 17 closed, net −18,250 | **17/17**, net **−18,250**. The July `Sin4` filter and the 2026-07-27 same-bar stop (entry 43235, stop 43675, bar high 43690) are both required. |
+| `` | TE 15-minute, point 4,000, tick 0.05, 625 per fill | 33 closed, net 2,179,750 | **0/33** in order, 33 closed, net 2,042,950. Calculation starts once `XAverage(L[1], 270)` has 271 bars, on 2025-09-18 13:15. `sp` is still 0, so `currentbar - sp < 15` arms a buy at `highest(close, 30)` = 1500.70. The next bar opens at 1500.90 and the engine buys there. MultiCharts' first trade is Buy 2025-09-30 13:00 @ 1519.45, the same `highest(close, 30)` stop taken from the 12:45 bar (that bar's 30-close high is the 09:30 close, 1519.45). The 2025-11-11 short is the same bar in both, at  in the engine and  in the workbook. `highd2` is the daily high from the same calendar split as `CloseD2`. |
 | `` | TX 5-minute, point 200, 625 per fill | 87 closed, net −433,350 | Does not run. The study calls user functions that are not in the upload. |
 
 Missing from the KV study, reported instead of being compiled as 0:

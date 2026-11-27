@@ -39,7 +39,89 @@ public class RuntimeTests
     }
 
     [Fact]
-    public void Stop_loss_lives_only_for_the_next_bar()
+    public void Month_is_the_integer_pair_inside_an_easylanguage_date()
+    {
+        var ctx = new StrategyContext(Tx, new[] { new Bar(new DateTime(2026, 7, 8, 9, 0, 0), 1, 1, 1, 1, 1) }, null);
+        Assert.Equal(7, ctx.Month(StrategyContext.ElDate(new DateTime(2026, 7, 8))));
+        Assert.Equal(7, ctx.Month(StrategyContext.ElDate(new DateTime(2026, 7, 31))));
+        Assert.Equal(12, ctx.Month(StrategyContext.ElDate(new DateTime(2025, 12, 1))));
+        Assert.Equal(1, ctx.Month(StrategyContext.ElDate(new DateTime(2026, 1, 9))));
+    }
+
+    [Fact]
+    public void Stop_loss_can_exit_on_the_entry_bar_after_the_fill()
+    {
+        // Open is closer to the low, so the path is Open → Low → High → Close.
+        // The buy stop fills at 120 on the way up, after the low of 90. The 10-point
+        // stop sits at 110, which the path reaches only on the way back down.
+        var bars = new[]
+        {
+            new Bar(new DateTime(2026, 7, 27, 9, 27, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2026, 7, 27, 9, 41, 0), 100, 130, 90, 100, 1),
+        };
+        var hit = BacktestEngine.Run(ctx => new BuyStopThenLoss(ctx, 120, 10), Tx, bars);
+        var trade = Assert.Single(hit.Trades);
+        Assert.Equal(bars[1].Time, trade.EntryTime);
+        Assert.Equal(120, trade.EntryPrice);
+        Assert.Equal("Stop Loss", trade.ExitSignal);
+        Assert.Equal(bars[1].Time, trade.ExitTime);
+        Assert.Equal(110, trade.ExitPrice);
+
+        // Same entry, but the close stays above the stop. The pre-entry low of 90 must not stop the trade out.
+        var held = new[]
+        {
+            bars[0],
+            new Bar(bars[1].Time, 100, 130, 90, 125, 1),
+        };
+        var open = BacktestEngine.Run(ctx => new BuyStopThenLoss(ctx, 120, 10), Tx, held);
+        Assert.Empty(open.Trades);
+        Assert.Equal(120, open.OpenTrade!.EntryPrice);
+    }
+
+    [Fact]
+    public void A_higher_entry_stop_fills_after_the_same_bar_stop_loss()
+    {
+        // Open is closer to the high, so the path is Open → High → Low → Close.
+        // 110 fills on the way up and is stopped at 90 on the way down. 112 is still
+        // working and fills as price returns to the close.
+        var bars = new[]
+        {
+            new Bar(new DateTime(2026, 7, 31, 9, 45, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2026, 7, 31, 10, 45, 0), 100, 150, 40, 120, 1),
+        };
+        var result = BacktestEngine.Run(ctx => new TwoBuyStops(ctx), Tx, bars);
+        var closed = Assert.Single(result.Trades);
+        Assert.Equal(110, closed.EntryPrice);
+        Assert.Equal(90, closed.ExitPrice);
+        Assert.Equal(bars[1].Time, closed.EntryTime);
+        Assert.Equal(bars[1].Time, closed.ExitTime);
+        Assert.NotNull(result.OpenTrade);
+        Assert.Equal(112, result.OpenTrade!.EntryPrice);
+        Assert.Equal("L5", result.OpenTrade.EntrySignal);
+    }
+
+    [Fact]
+    public void Profit_target_is_armed_for_the_next_bar()
+    {
+        // The entry bar trades through 110. The target is marked from this bar's script,
+        // so it works on the following bar rather than retroactively on the entry bar.
+        var bars = new[]
+        {
+            new Bar(new DateTime(2026, 9, 30, 12, 45, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2026, 9, 30, 13, 0, 0), 100, 120, 100, 115, 1),
+            new Bar(new DateTime(2026, 9, 30, 13, 15, 0), 115, 130, 110, 125, 1),
+        };
+        var result = BacktestEngine.Run(ctx => new LongThenTarget(ctx), Tx, bars);
+        var trade = Assert.Single(result.Trades);
+        Assert.Equal(100, trade.EntryPrice);
+        Assert.Equal(bars[1].Time, trade.EntryTime);
+        Assert.Equal("Profit Target", trade.ExitSignal);
+        Assert.Equal(bars[2].Time, trade.ExitTime);
+        Assert.Equal(115, trade.ExitPrice);
+    }
+
+    [Fact]
+    public void Stop_loss_lives_only_for_the_next_bar_when_the_entry_bar_does_not_reach_it()
     {
         var bars = new[]
         {
@@ -198,6 +280,42 @@ public class RuntimeTests
                 Submit(OrderSide.SellShort, "S", 1, OrderWhen.NextBar, OrderPriceKind.Market, 0);
             else if (MarketPosition < 0)
                 Submit(OrderSide.BuyToCover, "STP", 1, OrderWhen.NextBar, OrderPriceKind.Stop, px);
+        }
+    }
+
+    private sealed class LongThenTarget(StrategyContext ctx) : StrategyBase(ctx)
+    {
+        public override void OnBar()
+        {
+            if (MarketPosition == 0)
+                Submit(OrderSide.Buy, "B", 1, OrderWhen.NextBar, OrderPriceKind.Market, 0);
+            if (MarketPosition > 0)
+                SetProfitTarget(10 * Ctx.PointValue);
+        }
+    }
+
+    private sealed class TwoBuyStops(StrategyContext ctx) : StrategyBase(ctx)
+    {
+        public override void OnBar()
+        {
+            if (Ctx.BarIndex == 0)
+            {
+                Submit(OrderSide.Buy, "L2", 1, OrderWhen.NextBar, OrderPriceKind.Stop, 110);
+                Submit(OrderSide.Buy, "L5", 1, OrderWhen.NextBar, OrderPriceKind.Stop, 112);
+            }
+            if (MarketPosition > 0)
+                SetStopLoss(20 * Ctx.PointValue);
+        }
+    }
+
+    private sealed class BuyStopThenLoss(StrategyContext ctx, double stop, double points) : StrategyBase(ctx)
+    {
+        public override void OnBar()
+        {
+            if (MarketPosition == 0)
+                Submit(OrderSide.Buy, "B", 1, OrderWhen.NextBar, OrderPriceKind.Stop, stop);
+            if (MarketPosition > 0)
+                SetStopLoss(points * Ctx.PointValue);
         }
     }
 
