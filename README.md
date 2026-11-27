@@ -43,7 +43,8 @@ var result = compiled.Run(
 
 - `double` prices and P&L. Tick rounding: buy stops and sell limits round up to `TickSize`; sell stops and buy limits round down, except a value within 0.006 of the next tick snaps up (`23254.995 → 23255`, `23332.98 → 23332`, `21619.989 → 21619`).
 - `CurrentBar` starts at 1 on the first bar after `MaxBarsBack`. Reserved bars are not calculated. `MaxBarsBack` is the larger of the detected constant lookback and `Instrument.MinBarsBack` (MultiCharts' signal default is 50), tracked per data stream.
-- `SetStopLoss` / `SetProfitTarget` arm a protective order for the **next bar only**, and only if that bar's script called them. `setstopposition` is the default (dollars for the whole position); `setstopcontract` is per contract. `setexitonclose` flattens on the last bar of the day.
+- `SetStopLoss` is live for the rest of the entry bar (the path after the fill) and, if it does not fill there, for the next bar. After that stop exits, an entry stop that was already working can still fill later on the same path and the stop rearms from the new price. `SetProfitTarget` is a next-bar order: its amount is marked at the close. `setstopposition` is the default (dollars for the whole position); `setstopcontract` is per contract. `setexitonclose` flattens on the last bar of the day.
+- `Month(Date)` is the integer month inside EasyLanguage `YYYMMDD`. Floating-point `date/100` leaves the day behind (July 8 becomes 7.08), so `month(date) <> 7` would never be false.
 - `PositionProfit(1)` is the last **closed** trade, not the open profit. `EntryPrice(0)` is the open entry; `EntryPrice(n)` is the nth last closed entry.
 - `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range (this is what the OB stop distances match). `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` is seeded with the first price.
 - `CommissionPerFill` is deducted on each fill. Batch 2 charges 625 per fill, so a one-contract round turn costs 1,250.
@@ -57,14 +58,14 @@ var result = compiled.Run(
 
 `pl2cs verify` reads Kevin's MultiCharts export (strategies, bar text, and the trade-list workbooks). The large CSV/xlsx files are not in git. Point `PL2CS_MC_SAMPLES` at the unzipped folder.
 
-| Strategy | Result |
-| --- | --- |
-| `OB` (14-minute day session) | **35 / 35** fills, net **1,684,400** |
-| `TX_SX` (5-minute day session) | **22 / 22** fills, net **484,600** |
-| `TX_EKel14` (14-minute full session + 56-minute Data2) | Open trade **#61** matches (Buy 2026-10-12 09:20 @ 49067 × 2). Closed trades do not: **0/60** in order, 72 closed, net **2,349,200** vs **2,064,600**. Waiting for 251 Data2 bars was checked and discarded; `Average(..., 240)` reserves 240 bars, and that gate does not reproduce the 2026-01-09 13:46 short. |
-| `GRlongwave1` (60-minute TX, 625/fill) | **1/36** fill-by-fill. 36 closed, net **385,800** vs **404,400**. The matched round turn is L2 2025-11-28 10:45 @ 27666 → S5 2025-12-01 @ 27501. |
-| `os` (14-minute TX, 625/fill) | **2/17** fill-by-fill. 17 closed, net **179,750** vs **−18,250**. |
-| `TE_BHSX` (15-minute TE, point value 4,000, tick 0.05, 625/fill) | **0/33** in order. 33 closed, net **2,042,950** vs **2,179,750**. |
-| `KVRevS02_CDP@TXF_5M` (5-minute TX) | Not run. Missing `_KVfEntryH_`, `_KVfEntryL_`, `_KVfTradedate_`, `_KVfRevStrategyProcess_`, `_KVfFindclosedate_`. |
+| Strategy | Fills vs MC | Closed trades | Net profit |
+| --- | --- | --- | --- |
+| `OB` (14-minute day) | **35 / 35** | 35 / 35 | **1,684,400** exact |
+| `TX_SX` (5-minute day) | **22 / 22** | 22 / 22 | **484,600** exact |
+| `os` (14-minute TX, 625/fill) | **17 / 17** | 17 / 17 | **−18,250** exact |
+| `GRlongwave1` (60-minute TX, 625/fill) | **1 / 36** | 39 / 36 | **274,450** vs **404,400** |
+| `TE_BHSX` (15-minute TE, point 4,000, tick 0.05, 625/fill) | **0 / 33** | 33 / 33 | **2,042,950** vs **2,179,750** |
+| `TX_EKel14` (14-minute + 56-minute Data2) | **0 / 60** | 72 / 60 | **2,349,200** vs **2,064,600**. Open **#61** matches |
+| `KVRevS02_CDP@TXF_5M` | not run | 87 in the workbook | **−433,350** in the workbook. Missing `_KVf*` sources |
 
 Details and the other fill rules are in [docs/architecture.md](docs/architecture.md).
