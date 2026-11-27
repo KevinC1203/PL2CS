@@ -10,7 +10,27 @@ public static class XlsxRows
     {
         using var zip = ZipFile.OpenRead(path);
         var shared = ReadShared(zip);
-        var sheet = zip.GetEntry("xl/worksheets/sheet1.xml") ?? throw new InvalidDataException("sheet1 missing");
+        var names = zip.Entries
+            .Where(e => e.FullName.StartsWith("xl/worksheets/sheet", StringComparison.Ordinal) && e.FullName.EndsWith(".xml", StringComparison.Ordinal))
+            .Select(e => e.FullName)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToList();
+        List<List<string>>? fallback = null;
+        foreach (var name in names)
+        {
+            var rows = ReadSheet(zip, shared, name);
+            bool trade = rows.Any(r => r.Any(c =>
+                c.Contains("交易編號", StringComparison.Ordinal) ||
+                c.Equals("Trade #", StringComparison.OrdinalIgnoreCase)));
+            if (trade) return rows;
+            fallback ??= rows;
+        }
+        return fallback ?? throw new InvalidDataException("no worksheet");
+    }
+
+    private static List<List<string>> ReadSheet(ZipArchive zip, List<string> shared, string name)
+    {
+        var sheet = zip.GetEntry(name) ?? throw new InvalidDataException(name);
         using var s = sheet.Open();
         var doc = XDocument.Load(s);
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";

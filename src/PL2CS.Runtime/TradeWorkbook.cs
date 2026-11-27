@@ -16,7 +16,7 @@ public static class TradeWorkbook
         int start = 0;
         for (int i = 0; i < rows.Count; i++)
         {
-            if (rows[i].Any(c => c.Contains("交易編號", StringComparison.Ordinal) || c.Equals("Date", StringComparison.OrdinalIgnoreCase)))
+            if (rows[i].Any(c => c.Contains("交易編號", StringComparison.Ordinal) || c.Equals("Trade #", StringComparison.OrdinalIgnoreCase)))
             {
                 start = i + 1;
                 break;
@@ -25,7 +25,7 @@ public static class TradeWorkbook
         foreach (var row in rows.Skip(start))
         {
             if (row.Count == 0) continue;
-            if (!string.IsNullOrEmpty(row[0]))
+            if (!string.IsNullOrEmpty(row[0]) && !string.IsNullOrWhiteSpace(Cell(row, 4)))
             {
                 var t = new Trade
                 {
@@ -41,7 +41,7 @@ public static class TradeWorkbook
                 }
                 exp.Closed.Add(t);
             }
-            else if (row.Count > 5 && exp.Closed.Count > 0)
+            else if (row.Count > 6 && exp.Closed.Count > 0 && !string.IsNullOrWhiteSpace(Cell(row, 4)))
             {
                 var cur = exp.Closed[^1];
                 cur.ExitSignal = Cell(row, 3);

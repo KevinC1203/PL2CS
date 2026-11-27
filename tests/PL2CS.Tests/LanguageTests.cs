@@ -73,6 +73,30 @@ public class LanguageTests
     }
 
     [Fact]
+    public void Attribute_and_derived_highest_and_next_bar_of_open_compile()
+    {
+        const string src = """
+            [LegacyColorValue = TRUE];
+            inputs: x(3);
+            buy("L2") next bar at highest(high - 2, x) stop;
+            buytocover("EOM") next bar of open;
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "DerivedStop" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("HighestDerived", compiled.CSharp);
+        Assert.Contains("OrderPriceKind.Market", compiled.CSharp);
+    }
+
+    [Fact]
+    public void Missing_zero_arg_function_is_an_error()
+    {
+        var compiled = PowerLanguageCompiler.Compile("vars: x(0);\nx = _KVfEntryH_;\n");
+        Assert.False(compiled.Success);
+        var d = Assert.Single(compiled.Diagnostics, d => d.Code == "PL0300");
+        Assert.Contains("_KVfEntryH_", d.Message);
+    }
+
+    [Fact]
     public void Ir_export_contains_the_order()
     {
         var compiled = PowerLanguageCompiler.Compile(

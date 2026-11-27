@@ -129,10 +129,11 @@ public sealed class CSharpGenerator
             case AssignStmt a:
                 Line($"{EmitTarget(a.Target, inFunction)} = {EmitExpr(a.Value, inFunction)};");
                 break;
-            case ExprStmt e when e.Expr is CallExpr c && c.Target is NameExpr n && IsSetStop(n.Name):
-                var call = n.Name.Equals("setstoploss", StringComparison.OrdinalIgnoreCase) ? "SetStopLoss" : "SetProfitTarget";
-                var arg = c.Args.Count > 0 ? EmitExpr(c.Args[0], inFunction) : "0";
-                Line($"{call}({arg});");
+            case ExprStmt e when e.Expr is CallExpr c && c.Target is NameExpr n && IsOrderDirective(n.Name):
+                EmitDirective(n.Name, c, inFunction);
+                break;
+            case ExprStmt e when e.Expr is NameExpr directive && IsOrderDirective(directive.Name):
+                EmitDirective(directive.Name, null, inFunction);
                 break;
             case ExprStmt e:
                 Line($"{EmitExpr(e.Expr, inFunction)};");
@@ -338,8 +339,14 @@ public sealed class CSharpGenerator
             "currentbar" => "CurrentBar",
             "currentdate" => "CurrentDate",
             "marketposition" => "MarketPosition",
-            "entryprice" => "EntryPrice",
             "openpositionprofit" => "OpenPositionProfit",
+            "entryprice" => "EntryPrice(0)",
+            "currentcontracts" => "CurrentContracts",
+            "bigpointvalue" => "BigPointValue",
+            "pricescale" => "PriceScale",
+            "minmove" => "MinMove",
+            "totaltrades" => "TotalTrades",
+            "barssinceentry" => "BarsSinceEntry()",
             _ => $"Undefined(\"{Esc(name)}\")"
         };
     }
@@ -394,8 +401,22 @@ public sealed class CSharpGenerator
             "currentbar" => "CurrentBar",
             "summation" => "Summation",
             "truerange" => "TrueRange",
+            "xaverage" => "XAverage",
+            "bollingerband" => "BollingerBand",
+            "absvalue" => "Abs",
+            "ifflogic" => "Iff",
+            "highd2" => "HighD",
+            "lowd2" => "LowD",
+            "opend2" => "OpenD",
+            "entriestoday" => "EntriesToday",
+            "barssinceentry" => "BarsSinceEntry",
+            "barssinceexit" => "BarsSinceExit",
+            "exitdate" => "ExitDate",
+            "ld" => "LastTradingDate",
             _ => null
         };
+        if ((lower is "highest" or "lowest") && c.Args.Count >= 2)
+            return EmitDerived(lower == "highest" ? "Highest" : "Lowest", c.Args[0], c.Args[1], fn);
         if (mapped != null) return $"{mapped}({Args()})";
         var user = _functions.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (user != null) return $"{Safe(user.Name)}({Args()})";
@@ -492,9 +513,38 @@ public sealed class CSharpGenerator
 
     private static int CountOnce(ProgramSyntax p) => p.Body.Sum(CountOnce);
 
-    private static bool IsSetStop(string name) =>
-        name.Equals("setstoploss", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("setprofittarget", StringComparison.OrdinalIgnoreCase);
+    private void EmitDirective(string name, CallExpr? call, UserFunction? fn)
+    {
+        var lower = name.ToLowerInvariant();
+        if (lower is "setstoploss" or "setprofittarget")
+        {
+            var method = lower == "setstoploss" ? "SetStopLoss" : "SetProfitTarget";
+            var arg = call != null && call.Args.Count > 0 ? EmitExpr(call.Args[0], fn) : "0";
+            Line($"{method}({arg});");
+        }
+        else if (lower == "setexitonclose") Line("SetExitOnClose();");
+        else if (lower is "setstopposition" or "setstopcontract") Line($"SetStopMode({(lower.EndsWith("contract") ? "true" : "false")});");
+    }
+
+    private static bool IsOrderDirective(string name)
+    {
+        var n = name.ToLowerInvariant();
+        return n is "setstoploss" or "setprofittarget" or "setexitonclose" or "setstopposition" or "setstopcontract";
+    }
+
+    private string EmitDerived(string fn, Expr arg, Expr length, UserFunction? owner)
+    {
+        if (arg is BinaryExpr b && b.Right is NumberExpr num && TryPrice(b.Left, out var slot, out var stream, out var shift)
+            && b.Op is "+" or "-")
+        {
+            var series = $"Series(PriceSlot.{slot}, {stream}, {shift})";
+            var k = num.Value.ToString("R", CultureInfo.InvariantCulture);
+            return $"{fn}Derived({series}, \"{b.Op}\", {k}, {EmitExpr(length, owner)})";
+        }
+        if (TrySeriesRef(arg, out var code))
+            return $"{fn}({code}, {EmitExpr(length, owner)})";
+        return $"{fn}Derived({EmitExpr(arg, owner)}, \"+\", 0, {EmitExpr(length, owner)})";
+    }
 
     private static string Safe(string name)
     {
