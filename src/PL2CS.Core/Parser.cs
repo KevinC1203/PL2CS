@@ -74,14 +74,11 @@ public sealed class Parser
             if (Check(TokKind.LParen))
             {
                 Advance();
-                if (Check(TokKind.Ident) && Look(1).Kind == TokKind.RParen)
-                {
+                // `c1(c)` is an initial value, not a type. `price(numericseries)` is still a type.
+                if (Check(TokKind.Ident) && Look(1).Kind == TokKind.RParen && !IsBarSeries(Peek.Text))
                     typeName = Advance().Text;
-                }
                 else if (!Check(TokKind.RParen))
-                {
                     init = ParseExpr();
-                }
                 Expect(TokKind.RParen, "')' after a declaration initializer");
             }
             decls.Add(new VarDeclarator(nameTok.Text, init, typeName, intra, Span1(nameTok)));
@@ -440,6 +437,10 @@ public sealed class Parser
         Advance();
         return new NumberExpr(0, new SourceSpan(Peek.Pos, Peek.Pos));
     }
+
+    private static bool IsBarSeries(string name) => name.ToLowerInvariant() is
+        "c" or "close" or "o" or "open" or "h" or "high" or "l" or "low"
+        or "v" or "volume" or "d" or "date" or "t" or "time";
 
     private bool IsBareName() => Peek.Kind is TokKind.Ident
         or TokKind.Market or TokKind.Stop or TokKind.Limit or TokKind.Bar or TokKind.On or TokKind.At;

@@ -88,6 +88,41 @@ public class LanguageTests
     }
 
     [Fact]
+    public void Series_initializer_is_parsed_and_stays_zero_with_a_warning()
+    {
+        const string src = """
+            vars: c1(c), op(o), H1(high), K(C);
+            inputs: price(numericseries), length(3);
+            """;
+        var diag = new DiagnosticBag();
+        var program = new Parser(new Lexer(src, diag).Lex(), diag).ParseProgram();
+        var vars = Assert.IsType<VarDeclStmt>(program.Body[0]);
+        Assert.All(vars.Decls, d =>
+        {
+            Assert.Null(d.TypeName);
+            Assert.IsType<NameExpr>(d.Init);
+        });
+        Assert.Equal("c", ((NameExpr)vars.Decls[0].Init!).Name);
+        Assert.Equal("o", ((NameExpr)vars.Decls[1].Init!).Name);
+        Assert.Equal("high", ((NameExpr)vars.Decls[2].Init!).Name);
+
+        var inputs = Assert.IsType<VarDeclStmt>(program.Body[1]);
+        Assert.Equal("numericseries", inputs.Decls[0].TypeName);
+        Assert.Null(inputs.Decls[0].Init);
+        Assert.Equal(3, Assert.IsType<NumberExpr>(inputs.Decls[1].Init!).Value);
+
+        var compiled = PowerLanguageCompiler.Compile(src);
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Equal("C", ((NameExpr)vars.Decls[3].Init!).Name);
+        Assert.Equal(4, compiled.Diagnostics.Count(d => d.Code == "PL0110" && d.Severity == DiagnosticSeverity.Warning));
+        Assert.Contains("unverified", compiled.Diagnostics[0].Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Define(\"c1\", 0,", compiled.CSharp);
+        Assert.Contains("Define(\"op\", 0,", compiled.CSharp);
+        Assert.DoesNotContain("Define(\"length\", 0,", compiled.CSharp);
+        Assert.Contains("Define(\"length\", 3,", compiled.CSharp);
+    }
+
+    [Fact]
     public void Missing_zero_arg_function_is_an_error()
     {
         var compiled = PowerLanguageCompiler.Compile("vars: x(0);\nx = _KVfEntryH_;\n");

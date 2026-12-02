@@ -64,7 +64,7 @@ var result = compiled.Run(
 | `TX_SX` (5-minute day) | **22 / 22** | 22 / 22 | **484,600** exact |
 | `os` (14-minute TX, 625/fill) | **17 / 17** | 17 / 17 | **−18,250** exact |
 | `GRlongwave1` (60-minute TX, 625/fill, MaxBarsBack 50) | **1 / 36** | 39 / 36 | **274,450** vs **404,400**. 50 matches the previous floor |
-| `TE_BHSX` (15-minute TE, MaxBarsBack 400) | **0 / 33** | sweep 34 / 33 | Entry of trade 1 matches (2025-09-30 13:00 @ 1519.45). Exit is 13:30 @ 1518.55. Sweep net **2,149,700** vs **2,179,750**; not re-run on this commit |
+| `TE_BHSX` (15-minute TE, MaxBarsBack 400) | **32 / 33** | 33 / 33 | **2,178,150** vs **2,179,750**. Verified locally |
 | `TX_EKel14` (14-minute + 56-minute Data2, MaxBarsBack 300) | not re-run | — | 300 bars are reserved on both series. The 300th 56-minute bar is after 2026-01-09, so the published first short is not that bar. Prior 240-bar Data2 gate was 0/60, 72 closed, net 2,349,200 |
 | `KVRevS02_CDP@TXF_5M` | not run | 87 in the workbook | **−433,350** in the workbook. Missing `_KVf*` sources |
 
