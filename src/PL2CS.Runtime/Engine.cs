@@ -96,6 +96,7 @@ public sealed class StrategyContext
     private readonly List<Bar> _d1;
     private readonly List<Bar> _d2;
     private readonly List<int> _d2At = [];
+    private int _firstCalc = -1;
     private readonly List<(DateTime Date, int Start, int End, double O, double H, double L, double C)> _days = [];
     private readonly List<NumVar> _vars = [];
     private readonly List<double> _tr1 = [];
@@ -346,8 +347,14 @@ public sealed class StrategyContext
         int end = IndexOf(s.Stream) - s.Shift;
         if (end < 0) return 0;
         double alpha = 2.0 / (n + 1.0);
-        double ema = ReadAbs(s.Slot, s.Stream, 0);
-        for (int i = 1; i <= end; i++)
+        // MultiCharts seeds XAverage with the price on the first bar it is calculated, not on the
+        // first data bar: a user-specified MaxBarsBack of 400 starts the recursion at bar 400.
+        // (: seeding at data bar 0 gives , seeding at the first calculated bar gives
+        //  and reproduces MC's  stop on 2025-11-11.)
+        int first = _firstCalc < 0 ? 0 : s.Stream <= 1 ? _firstCalc : (_firstCalc < _d2At.Count ? Math.Max(0, _d2At[_firstCalc]) : 0);
+        int st = Math.Max(0, Math.Min(end, first - s.Shift));
+        double ema = ReadAbs(s.Slot, s.Stream, st);
+        for (int i = st + 1; i <= end; i++)
         {
             double px = ReadAbs(s.Slot, s.Stream, i);
             ema += alpha * (px - ema);
@@ -469,6 +476,7 @@ public sealed class StrategyContext
                 if (d2i + 1 < reserve2) CurrentBar = 0;
             }
             bool active = CurrentBar >= 1;
+            if (active && _firstCalc < 0) _firstCalc = i;
             if (!active)
             {
                 next = [];

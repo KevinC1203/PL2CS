@@ -46,7 +46,7 @@ var result = compiled.Run(
 - `SetStopLoss` is live for the rest of the entry bar (the path after the fill) and, if it does not fill there, for the next bar. After that stop exits, an entry stop that was already working can still fill later on the same path and the stop rearms from the new price. `SetProfitTarget` is a next-bar order: its amount is marked at the close. `setstopposition` is the default (dollars for the whole position); `setstopcontract` is per contract. `setexitonclose` flattens on the last bar of the day.
 - `Month(Date)` is the integer month inside EasyLanguage `YYYMMDD`. Floating-point `date/100` leaves the day behind (July 8 becomes 7.08), so `month(date) <> 7` would never be false.
 - `PositionProfit(1)` is the last **closed** trade, not the open profit. `EntryPrice(0)` is the open entry; `EntryPrice(n)` is the nth last closed entry.
-- `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range (this is what the  stop distances match). `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` is seeded with the first price.
+- `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range (this is what the  stop distances match). `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` seeds with the price on the first calculated bar (after `MaxBarsBack`), then `Factor * Price + (1 - Factor) * XAvg` with `Factor = 2 / (Length + 1)`.
 - `CommissionPerFill` is deducted on each fill. Batch 2 charges 625 per fill, so a one-contract round turn costs 1,250.
 - `HighD` / `LowD` / `CloseD` / `OHLCPeriodsAgo2(1, …)` split bars on the calendar date, so a night session that crosses midnight is two days. Missing days return 0, which is why `LL = min(LL, LowD(n))` can collapse until 18 days exist.
 - Intrabar path when only OHLC is known: open closer to the high walks Open→High→Low→Close; otherwise Open→Low→High→Close, including an exact midpoint. Stops fill at the stop unless the open has gapped through, in which case the fill is the open.
@@ -64,7 +64,7 @@ var result = compiled.Run(
 | `` (5-minute day) | **22 / 22** | 22 / 22 | **** exact |
 | `os` (14-minute TX, 625/fill) | **17 / 17** | 17 / 17 | **−18,250** exact |
 | `` (60-minute TX, 625/fill, MaxBarsBack 50) | **1 / 36** | 39 / 36 | **274,450** vs **404,400**. 50 matches the previous floor |
-| `` (15-minute TE, MaxBarsBack 400) | **32 / 33** | 33 / 33 | **2,178,150** vs **2,179,750**. Verified locally |
+| `` (15-minute TE, MaxBarsBack 400) | **33 / 33** | 33 / 33 | **2,179,750** exact. Verified locally |
 | `` (14-minute + 56-minute Data2, MaxBarsBack 300) | not re-run | — | 300 bars are reserved on both series. The 300th 56-minute bar is after 2026-01-09, so the published first short is not that bar. Prior 240-bar Data2 gate was 0/60, 72 closed, net  |
 | `` | not run | 87 in the workbook | **−433,350** in the workbook. Missing `_KVf*` sources |
 
