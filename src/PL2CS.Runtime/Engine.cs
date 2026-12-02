@@ -186,7 +186,16 @@ public sealed class StrategyContext
         int k = Math.Max(1, (int)n);
         return k <= _closed.Count ? _closed[^k].EntryPrice : 0;
     }
-    public double OpenPositionProfit => _pos == 0 ? 0 : (_pos > 0 ? Close - _entry : _entry - Close) * _inst.PointValue * Math.Abs(_pos);
+    public double OpenPositionProfit
+    {
+        get
+        {
+            if (_pos == 0) return 0;
+            double gross = (_pos > 0 ? Close - _entry : _entry - Close) * _inst.PointValue * Math.Abs(_pos);
+            // One entry commission per contract. The exit commission is charged when the trade closes.
+            return gross - _inst.CommissionPerFill * Math.Abs(_pos);
+        }
+    }
 
     public double CurrentContracts => Math.Abs(_pos);
     public double BigPointValue => _inst.PointValue;
@@ -410,7 +419,13 @@ public sealed class StrategyContext
         => Ohlc(periodType, periodsAgo, ref o, ref h, ref l, ref c);
 
     public void SetStopLoss(double amount) => _stopAmt = amount;
-    public void SetProfitTarget(double amount) => _targetAmt = amount;
+    public void SetProfitTarget(double amount)
+    {
+        // A non-positive amount is not a working target. TE's target is open profit plus a
+        // cushion; while that sum is still <= 0 the order must not be sent.
+        if (amount <= 0) return;
+        _targetAmt = amount;
+    }
 
     public void Submit(OrderSide side, string signal, double qty, OrderWhen when, OrderPriceKind kind, double price)
     {

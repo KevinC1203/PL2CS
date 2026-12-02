@@ -97,6 +97,10 @@ public static class PowerLanguageCompiler
                 {
                     if (!symbols.ContainsKey(v.Name))
                     {
+                        if (v.Init is NameExpr series && IsBarSeries(series.Name))
+                            diag.Warn("PL0110",
+                                $"'{v.Name}({series.Name})' initializes from a bar series. MultiCharts' initial value for a series initializer is unverified, so the variable starts at 0.",
+                                v.Span.Start);
                         symbols[v.Name] = new VarSymbol
                         {
                             Name = v.Name,
@@ -316,6 +320,10 @@ public static class PowerLanguageCompiler
                 return true;
         return false;
     }
+
+    private static bool IsBarSeries(string name) => name.ToLowerInvariant() is
+        "c" or "close" or "o" or "open" or "h" or "high" or "l" or "low"
+        or "v" or "volume" or "d" or "date" or "t" or "time";
 
     private static bool IsKnownName(string name)
     {

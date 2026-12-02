@@ -101,6 +101,44 @@ public class RuntimeTests
     }
 
     [Fact]
+    public void Non_positive_profit_target_places_no_order()
+    {
+        var bars = new[]
+        {
+            new Bar(new DateTime(2026, 9, 30, 12, 45, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2026, 9, 30, 13, 0, 0), 100, 130, 100, 120, 1),
+            new Bar(new DateTime(2026, 9, 30, 13, 15, 0), 120, 140, 110, 135, 1),
+        };
+        foreach (var amount in new[] { 0.0, -1 })
+        {
+            var flat = BacktestEngine.Run(ctx => new LongThenFixedTarget(ctx, amount), Tx, bars);
+            Assert.Empty(flat.Trades);
+            Assert.NotNull(flat.OpenTrade);
+        }
+    }
+
+    [Fact]
+    public void Open_position_profit_subtracts_one_entry_commission_per_contract()
+    {
+        var bars = new[]
+        {
+            new Bar(new DateTime(2026, 9, 30, 12, 45, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2026, 9, 30, 13, 0, 0), 100, 110, 100, 110, 1),
+            new Bar(new DateTime(2026, 9, 30, 13, 15, 0), 106, 120, 106, 115, 1),
+        };
+        var charged = new Instrument { TickSize = 1, PointValue = 200, CommissionPerFill = 625 };
+        var withFee = BacktestEngine.Run(ctx => new LongThenOpenProfitTarget(ctx), charged, bars);
+        var feeTrade = Assert.Single(withFee.Trades);
+        // Gross mark is 10 points. One 625 commission leaves 1,375, which is 6.875 points and rounds up to 107.
+        Assert.Equal("Profit Target", feeTrade.ExitSignal);
+        Assert.Equal(107, feeTrade.ExitPrice);
+
+        var plain = BacktestEngine.Run(ctx => new LongThenOpenProfitTarget(ctx), Tx, bars);
+        var plainTrade = Assert.Single(plain.Trades);
+        Assert.Equal(110, plainTrade.ExitPrice);
+    }
+
+    [Fact]
     public void Profit_target_is_armed_for_the_next_bar()
     {
         // The entry bar trades through 110. The target is marked from this bar's script,
@@ -327,6 +365,28 @@ public class RuntimeTests
                 Submit(OrderSide.SellShort, "S", 1, OrderWhen.NextBar, OrderPriceKind.Market, 0);
             else if (MarketPosition < 0)
                 Submit(OrderSide.BuyToCover, "STP", 1, OrderWhen.NextBar, OrderPriceKind.Stop, px);
+        }
+    }
+
+    private sealed class LongThenFixedTarget(StrategyContext ctx, double amount) : StrategyBase(ctx)
+    {
+        public override void OnBar()
+        {
+            if (MarketPosition == 0)
+                Submit(OrderSide.Buy, "B", 1, OrderWhen.NextBar, OrderPriceKind.Market, 0);
+            if (MarketPosition > 0)
+                SetProfitTarget(amount);
+        }
+    }
+
+    private sealed class LongThenOpenProfitTarget(StrategyContext ctx) : StrategyBase(ctx)
+    {
+        public override void OnBar()
+        {
+            if (MarketPosition == 0)
+                Submit(OrderSide.Buy, "B", 1, OrderWhen.NextBar, OrderPriceKind.Market, 0);
+            if (MarketPosition > 0)
+                SetProfitTarget(OpenPositionProfit);
         }
     }
 
