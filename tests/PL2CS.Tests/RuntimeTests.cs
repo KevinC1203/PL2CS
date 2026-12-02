@@ -219,6 +219,36 @@ public class RuntimeTests
     }
 
     [Fact]
+    public void Specified_max_bars_back_replaces_the_detected_lookback_on_every_series()
+    {
+        var t0 = new DateTime(2026, 9, 1, 9, 0, 0);
+        var d1 = Enumerable.Range(0, 20).Select(i => new Bar(t0.AddMinutes(15 * i), 10, 11, 9, 10, 1)).ToArray();
+        var d2 = Enumerable.Range(0, 8).Select(i => new Bar(t0.AddMinutes(56 * i), 10, 11, 9, 10, 1)).ToArray();
+
+        // Detected Data1 lookback is 20 and the floor is 50. The user value 4 wins on Data1.
+        var early = new StrategyContext(new Instrument { MinBarsBack = 50, SpecifiedMaxBarsBack = 4, TickSize = 1, PointValue = 1 }, d1, null);
+        var one = new FirstBarProbe(early) { Data1Lookback = 20 };
+        early.Run(one);
+        Assert.Equal(4, one.FirstIndex);
+        Assert.Equal(1, one.FirstCurrentBar);
+
+        // The same property is reserved on Data2. Data1 already has 4 bars at index 4,
+        // but the aligned Data2 bar is not the 4th until Data1 time reaches the 4th Data2 bar.
+        var both = new StrategyContext(new Instrument { MinBarsBack = 50, SpecifiedMaxBarsBack = 4, TickSize = 1, PointValue = 1 }, d1, d2);
+        var two = new FirstBarProbe(both) { Data1Lookback = 20, Data2Lookback = 2 };
+        both.Run(two);
+        // Data2 bar 4 (index 3) is t0+168. The first 15-minute bar at or after that is index 12 (t0+180).
+        Assert.Equal(12, two.FirstIndex);
+        Assert.True(d1[11].Time < d2[3].Time);
+
+        // With no user value, the floor still wins over a short detected lookback.
+        var floor = new StrategyContext(new Instrument { MinBarsBack = 6, TickSize = 1, PointValue = 1 }, d1, null);
+        var three = new FirstBarProbe(floor) { Data1Lookback = 2 };
+        floor.Run(three);
+        Assert.Equal(6, three.FirstIndex);
+    }
+
+    [Fact]
     public void XAverage_seeds_from_the_first_price_and_bollinger_uses_population_stddev()
     {
         var bars = new[]
@@ -261,6 +291,23 @@ public class RuntimeTests
         Assert.NotNull(entry);
         Assert.Equal("Y", entry!.EntrySignal);
         Assert.Equal(13, entry.EntryPrice);
+    }
+
+    private sealed class FirstBarProbe(StrategyContext ctx) : StrategyBase(ctx)
+    {
+        public int Data1Lookback { get; init; }
+        public int Data2Lookback { get; init; }
+        public override int MaxBarsBack => Data1Lookback;
+        public override int MaxBarsBackData2 => Data2Lookback;
+        public int FirstIndex { get; private set; } = -1;
+        public int FirstCurrentBar { get; private set; }
+
+        public override void OnBar()
+        {
+            if (FirstIndex >= 0) return;
+            FirstIndex = Ctx.BarIndex;
+            FirstCurrentBar = Ctx.CurrentBar;
+        }
     }
 
     private sealed class SellAtStop(StrategyContext ctx, double stop) : StrategyBase(ctx)

@@ -27,10 +27,17 @@ public sealed class Instrument
     /// <summary>Re-run the strategy when a secondary series bar closes inside a primary bar.</summary>
     public bool RecalculateOnData2Close { get; init; } = false;
     /// <summary>
-    /// Signal property "Maximum number of bars study will reference".
-    /// MultiCharts defaults this to 50. The engine reserves at least the detected lookback.
+    /// Signal property "Maximum number of bars study will reference" when the user leaves it at the default.
+    /// MultiCharts' default is 50. The engine reserves at least the detected lookback.
+    /// Ignored when <see cref="SpecifiedMaxBarsBack"/> is set.
     /// </summary>
     public int MinBarsBack { get; init; }
+    /// <summary>
+    /// User-specified "Maximum number of bars study will reference".
+    /// When set, this replaces the auto-detected lookback and <see cref="MinBarsBack"/> on every data series.
+    /// MultiCharts will not calculate until every series has this many bars.
+    /// </summary>
+    public int? SpecifiedMaxBarsBack { get; init; }
 }
 
 public sealed class Trade
@@ -435,12 +442,16 @@ public sealed class StrategyContext
         for (int i = 0; i < _d1.Count; i++)
         {
             _i = i;
-            int reserve = Math.Max(strategy.MaxBarsBack, _inst.MinBarsBack);
+            int reserve = _inst.SpecifiedMaxBarsBack ?? Math.Max(strategy.MaxBarsBack, _inst.MinBarsBack);
             CurrentBar = Math.Max(0, i + 1 - reserve);
-            if (strategy.MaxBarsBackData2 > 0)
+            // A user-specified MaxBarsBack is one strategy property. MultiCharts waits until
+            // every series has that many of its own bars. Without it, Data2 keeps the lookback
+            // detected on that stream (an Average of 240 reserves 240 Data2 bars, not the Data1 floor).
+            int reserve2 = _inst.SpecifiedMaxBarsBack ?? strategy.MaxBarsBackData2;
+            if (reserve2 > 0 && _d2.Count > 0)
             {
                 int d2i = i < _d2At.Count ? _d2At[i] : -1;
-                if (d2i + 1 < strategy.MaxBarsBackData2) CurrentBar = 0;
+                if (d2i + 1 < reserve2) CurrentBar = 0;
             }
             bool active = CurrentBar >= 1;
             if (!active)
