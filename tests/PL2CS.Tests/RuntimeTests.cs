@@ -307,6 +307,23 @@ public class RuntimeTests
     }
 
     [Fact]
+    public void XAverage_seeds_on_the_first_calculated_bar_when_max_bars_back_is_specified()
+    {
+        var bars = new[]
+        {
+            new Bar(new DateTime(2024, 6, 3, 9, 0, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2024, 6, 3, 9, 5, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2024, 6, 3, 9, 10, 0), 2, 2, 2, 2, 1),
+            new Bar(new DateTime(2024, 6, 3, 9, 15, 0), 4, 4, 4, 4, 1),
+        };
+        // MaxBarsBack 2: the first calculated bar is index 2, so the seed is 2 (not the 100 of bar 0).
+        var ctx = new StrategyContext(new Instrument { TickSize = 1, PointValue = 1, SpecifiedMaxBarsBack = 2 }, bars, null);
+        var probe = new BandProbe(ctx);
+        ctx.Run(probe);
+        Assert.Equal(3.0, probe.XAvg);
+    }
+
+    [Fact]
     public void CloseD2_returns_the_prior_calendar_close()
     {
         const string src = """
