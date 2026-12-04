@@ -7,7 +7,7 @@ if (args.Length == 0)
         pl2cs backtest <file.el> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 200] [--maxbarsback N] [--trades out.csv]
         pl2cs verify --samples <mc-samples-dir>
         pl2cs golden <golden_export.el> --data <bars.txt> --mc <golden.csv> --maxbarsback N [--data2 <bars.txt>]
-        pl2cs live-replay <file.el> --data <bars.csv> [--data2 <bars.csv>] [--mode BarClose|Tick] [--stop-mode Local|Broker] [--tick 1] [--point 200] [--offset +00:00]
+        pl2cs live-replay <file.el> --data <bars.csv> [--data2 <bars.csv>] [--mode BarClose|Tick] [--stop-mode Local|Broker] [--tick 1] [--point 200] [--offset +00:00] [--timezone IANA]
         """);
     return 1;
 }
@@ -57,6 +57,7 @@ static int LiveReplay(string[] args)
     var mode = Opt(args, "--mode") ?? "BarClose";
     var stop = Opt(args, "--stop-mode") ?? "Local";
     var offset = Opt(args, "--offset") ?? "+00:00";
+    var timezone = Opt(args, "--timezone");
     double tickSize = double.Parse(Opt(args, "--tick") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
     double point = double.Parse(Opt(args, "--point") ?? "200", System.Globalization.CultureInfo.InvariantCulture);
     double commission = double.Parse(Opt(args, "--commission") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
@@ -94,6 +95,7 @@ static int LiveReplay(string[] args)
         SessionTemplateId = Opt(args, "--session") ?? "calendar-day",
         StopMode = stop,
         TimeOffset = offset,
+        Timezone = timezone,
         TickSize = cfg.TickSize,
         CommissionPerFill = cfg.CommissionPerFill,
         PriceScale = cfg.PriceScale,
@@ -120,7 +122,7 @@ static int LiveReplay(string[] args)
         {
             if (row.Stream == 2)
             {
-                foreach (var intent in live.OnBar("Data2", LiveBar.From(row.Bar, offset)))
+                foreach (var intent in live.OnBar("Data2", LiveBar.From(row.Bar, offset, timezone)))
                     Console.WriteLine(LiveSession.FormatIntent(intent));
             }
             else
@@ -128,7 +130,7 @@ static int LiveReplay(string[] args)
                 foreach (var tick in PathTicks(row.Bar))
                     foreach (var intent in live.OnTick("Data1", new LiveTick
                     {
-                        Time = LiveClock.Format(tick.Time, offset),
+                        Time = LiveClock.Format(tick.Time, offset, timezone),
                         Price = LiveJson.Dec(tick.Price),
                         Volume = LiveJson.Dec(tick.Volume)
                     }))
@@ -141,7 +143,7 @@ static int LiveReplay(string[] args)
         foreach (var row in rows)
         {
             var id = row.Stream == 1 ? "Data1" : "Data2";
-            foreach (var intent in live.OnBar(id, LiveBar.From(row.Bar, offset)))
+            foreach (var intent in live.OnBar(id, LiveBar.From(row.Bar, offset, timezone)))
                 Console.WriteLine(LiveSession.FormatIntent(intent));
         }
     }

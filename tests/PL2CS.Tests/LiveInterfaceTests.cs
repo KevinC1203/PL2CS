@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using PL2CS.Runtime;
@@ -7,6 +8,17 @@ namespace PL2CS.Tests;
 public class LiveInterfaceTests
 {
     private static readonly Instrument Unit = new() { TickSize = 1, PointValue = 1 };
+    private const string SchemaSha256 = "8d4f1193da4fbbf22079924a322ea0ee1126df7ddee01e0a36e87cde0e4b4a87";
+
+    [Fact]
+    public void Shared_schema_bytes_match_the_pine2py_file()
+    {
+        var bytes = File.ReadAllBytes(RepoFile("schemas/live-interface.v1.json"));
+        var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        Assert.Equal(SchemaSha256, hash);
+        using var doc = JsonDocument.Parse(bytes);
+        Assert.Equal("https://schemas.live-interface/v1.json", doc.RootElement.GetProperty("$id").GetString());
+    }
 
     [Fact]
     public void Decimal_strings_round_trip()
@@ -272,17 +284,32 @@ public class LiveInterfaceTests
         {
             IntentId = stop.IntentId,
             Price = "90",
-            Qty = 1,
+            Qty = "1",
             Time = "2024-06-03T11:00:00+00:00"
         });
         Assert.Equal(qty, broker.Session.Position.Qty);
         Assert.Equal(held.Trades[0].ExitPrice, broker.Session.Result().Trades[0].ExitPrice);
-        var drift = broker.Session.Reconcile(new BrokerPositionSnapshot { Symbol = "SYM", Qty = 1, AvgPrice = "100" });
-        Assert.Equal(0, drift.TheoreticalQty);
-        Assert.Equal(1, drift.BrokerQty);
-        Assert.Equal(1, drift.Drift);
+        var drift = broker.Session.Reconcile(new BrokerPositionSnapshot { Symbol = "SYM", Qty = "1", AvgPrice = "100" });
+        Assert.Equal("0", drift.TheoreticalQty);
+        Assert.Equal("1", drift.BrokerQty);
+        Assert.Equal("1", drift.Drift);
         Assert.Equal("Review", drift.SuggestedAction);
-        Assert.Equal("None", broker.Session.Reconcile(new BrokerPositionSnapshot { Symbol = "SYM", Qty = 0 }).SuggestedAction);
+        Assert.Equal("None", broker.Session.Reconcile(new BrokerPositionSnapshot { Symbol = "SYM", Qty = "0" }).SuggestedAction);
+        var fractional = broker.Session.Reconcile(new BrokerPositionSnapshot { Symbol = "SYM", Qty = "1.5" });
+        Assert.Equal("Review", fractional.SuggestedAction);
+        Assert.Equal("1.5", fractional.BrokerQty);
+        Assert.Equal("1.5", fractional.Drift);
+        var unread = broker.Session.Reconcile(new BrokerPositionSnapshot { Symbol = "SYM", Qty = "not-a-number" });
+        Assert.Equal("Review", unread.SuggestedAction);
+        Assert.Equal("0", unread.BrokerQty);
+        broker.Session.OnFill(new FillReport
+        {
+            IntentId = stop.IntentId,
+            Price = "91",
+            Qty = "0.25",
+            Time = "2024-06-03T11:00:01+00:00"
+        });
+        Assert.Equal(qty, broker.Session.Position.Qty);
         var flat = schema.Check(JsonSerializer.Serialize(broker.Session.Position, LiveJson.Options), "#/$defs/position");
         Assert.Null(flat);
         Assert.Equal("Flat", broker.Session.Position.MarketPosition);
@@ -310,7 +337,7 @@ public class LiveInterfaceTests
         Assert.Equal(1, probe.PlainNow);
         Assert.Equal(3, probe.PersistNow);
         intents.AddRange(Tick(live, "2024-06-03T09:01:00+00:00", 100));
-        Assert.Equal(1, live.Position.Qty);
+        Assert.Equal("1", live.Position.Qty);
         Assert.Equal("Long", live.Position.MarketPosition);
         Assert.Contains("T", live.Position.OpenEntries);
         Assert.Equal("100", live.Position.AvgEntry);
@@ -368,6 +395,76 @@ public class LiveInterfaceTests
         Assert.True(probe!.SawRecalc);
         Assert.Equal(1, probe.PersistAtSecondPass);
         Assert.Equal(0, probe.PlainAtSecondPass);
+    }
+
+    [Fact]
+    public void Stop_mode_map_overrides_the_named_order_only()
+    {
+        var bars = new[]
+        {
+            new Bar(new DateTime(2024, 6, 3, 9, 0, 0), 100, 100, 100, 100, 1),
+            new Bar(new DateTime(2024, 6, 3, 10, 0, 0), 100, 110, 100, 108, 1),
+            new Bar(new DateTime(2024, 6, 3, 11, 0, 0), 108, 109, 90, 91, 1)
+        };
+        var cfg = LiveConfig.FromInstrument(Unit, false, stopMode: "Local");
+        cfg = new LiveConfig
+        {
+            StrategyId = cfg.StrategyId,
+            Symbols = cfg.Symbols,
+            Series = cfg.Series,
+            Mode = cfg.Mode,
+            MaxBarsBack = cfg.MaxBarsBack,
+            PointValue = cfg.PointValue,
+            SessionTemplateId = cfg.SessionTemplateId,
+            StopMode = "Local",
+            TimeOffset = cfg.TimeOffset,
+            TickSize = cfg.TickSize,
+            CommissionPerFill = cfg.CommissionPerFill,
+            PriceScale = cfg.PriceScale,
+            MinMove = cfg.MinMove,
+            MinBarsBack = cfg.MinBarsBack,
+            SpecifiedMaxBarsBack = cfg.SpecifiedMaxBarsBack,
+            MaxEntriesPerDirection = cfg.MaxEntriesPerDirection,
+            RecalculateOnData2Close = cfg.RecalculateOnData2Close,
+            StopModes = new Dictionary<string, string> { ["Stop Loss"] = "Broker" },
+            InitialCapital = "100000",
+            MarginLong = "10",
+            MarginShort = "10"
+        };
+        var live = new LiveSession(ctx => new ArmedLong(ctx));
+        live.Initialize(cfg);
+        var intents = new List<LiveIntent>();
+        foreach (var bar in bars)
+            intents.AddRange(live.OnBar("Data1", LiveBar.From(bar, "+00:00")));
+        intents.AddRange(live.Complete());
+        Assert.Contains(intents.OfType<OrderIntent>(), o => o.OrderName == "B" && o.StopMode == "Local" && o.Qty == "1");
+        Assert.Contains(intents.OfType<OrderIntent>(), o => o.OrderName == "Stop Loss" && o.OrderType == "Stop" && o.StopMode == "Broker");
+        Assert.All(intents.OfType<OrderIntent>(), o =>
+        {
+            if (o.OrderType != "Limit") Assert.Equal("0", o.Price);
+            if (o.OrderType != "Stop") Assert.Equal("0", o.StopPrice);
+            Assert.Equal("", o.FromEntry);
+            Assert.Equal("", o.OcoGroup);
+        });
+        var stop = intents.OfType<OrderIntent>().First(o => o.OrderType == "Stop");
+        Assert.Equal("0", stop.Price);
+        Assert.Equal("95", stop.StopPrice);
+        using var state = JsonDocument.Parse(live.SaveState());
+        Assert.Equal("pl2cs", state.RootElement.GetProperty("engine").GetString());
+        Assert.Equal("100000", state.RootElement.GetProperty("config").GetProperty("initialCapital").GetString());
+        var schema = new SchemaCheck(File.ReadAllText(RepoFile("schemas/live-interface.v1.json")));
+        Assert.Null(schema.Check(live.SaveState(), "#/$defs/state"));
+        Assert.Null(schema.Check(LiveSession.FormatIntent(stop), "#/$defs/orderIntent"));
+    }
+
+    [Fact]
+    public void Timezone_sets_the_offset_and_an_unknown_zone_uses_timeOffset()
+    {
+        var wall = new DateTime(2024, 6, 3, 9, 0, 0);
+        Assert.Equal("2024-06-03T09:00:00+08:00", LiveClock.Format(wall, "+00:00", "Asia/Taipei"));
+        Assert.Equal("2024-06-03T09:00:00-04:00", LiveClock.Format(wall, "+00:00", "America/New_York"));
+        Assert.Equal("2024-06-03T09:00:00+00:00", LiveClock.Format(wall, "+00:00"));
+        Assert.Equal("2024-06-03T09:00:00+00:00", LiveClock.Format(wall, "+00:00", "Not/AZone"));
     }
 
     [Fact]
@@ -470,7 +567,12 @@ public class LiveInterfaceTests
         MinBarsBack = cfg.MinBarsBack,
         SpecifiedMaxBarsBack = cfg.SpecifiedMaxBarsBack,
         MaxEntriesPerDirection = cfg.MaxEntriesPerDirection,
-        RecalculateOnData2Close = cfg.RecalculateOnData2Close
+        RecalculateOnData2Close = cfg.RecalculateOnData2Close,
+        StopModes = cfg.StopModes,
+        Timezone = cfg.Timezone,
+        InitialCapital = cfg.InitialCapital,
+        MarginLong = cfg.MarginLong,
+        MarginShort = cfg.MarginShort
     };
 
     private static Func<StrategyContext, StrategyBase> Compile(string source, string name)

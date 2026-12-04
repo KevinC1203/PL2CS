@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pl2cs.dev/schemas/live-interface.v1.json",
+  "$id": "https://schemas.live-interface/v1.json",
   "title": "Shared live-trading interface v1",
   "description": "Language-neutral contract for an incremental strategy session. Prices and cash amounts are decimal strings. Timestamps are exchange-local ISO-8601 with a numeric offset.",
   "type": "object",
@@ -63,7 +63,19 @@
         "minBarsBack": { "type": "integer", "minimum": 0 },
         "specifiedMaxBarsBack": { "type": ["integer", "null"], "minimum": 0 },
         "maxEntriesPerDirection": { "type": "integer", "minimum": 1 },
-        "recalculateOnData2Close": { "type": "boolean" }
+        "recalculateOnData2Close": { "type": "boolean" },
+        "stopModes": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/stopMode" },
+          "description": "Per-order stop/target mode override keyed by orderName. Defaults to stopMode."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA exchange timezone for exchange-local timestamps. When omitted, timeOffset is used."
+        },
+        "initialCapital": { "$ref": "#/$defs/decimal" },
+        "marginLong": { "$ref": "#/$defs/decimal", "description": "Long margin percent. Omitted means the strategy declaration." },
+        "marginShort": { "$ref": "#/$defs/decimal", "description": "Short margin percent. Omitted means the strategy declaration." }
       }
     },
     "bar": {
@@ -97,7 +109,7 @@
         "kind": { "const": "order" },
         "intentId": { "type": "string", "minLength": 1, "description": "Deterministic: strategyId:barIndex:orderName:seq" },
         "action": { "$ref": "#/$defs/action" },
-        "qty": { "type": "integer", "minimum": 1 },
+        "qty": { "$ref": "#/$defs/decimal", "description": "Positive quantity. Fractional sizes are decimal strings; a whole-number engine emits an integer canonical form such as \"1\"." },
         "orderType": { "$ref": "#/$defs/orderType" },
         "price": { "$ref": "#/$defs/decimal" },
         "stopPrice": { "$ref": "#/$defs/decimal" },
@@ -126,7 +138,7 @@
       "properties": {
         "intentId": { "type": "string", "minLength": 1 },
         "price": { "$ref": "#/$defs/decimal" },
-        "qty": { "type": "integer" },
+        "qty": { "$ref": "#/$defs/decimal" },
         "time": { "$ref": "#/$defs/timestamp" }
       }
     },
@@ -136,7 +148,7 @@
       "required": ["symbol", "qty"],
       "properties": {
         "symbol": { "type": "string" },
-        "qty": { "type": "integer", "description": "Signed contracts. Positive is long." },
+        "qty": { "$ref": "#/$defs/decimal", "description": "Signed quantity. Positive is long." },
         "avgPrice": { "$ref": "#/$defs/decimal" },
         "time": { "$ref": "#/$defs/timestamp" }
       }
@@ -146,9 +158,9 @@
       "additionalProperties": false,
       "required": ["theoreticalQty", "brokerQty", "drift", "suggestedAction"],
       "properties": {
-        "theoreticalQty": { "type": "integer" },
-        "brokerQty": { "type": "integer" },
-        "drift": { "type": "integer", "description": "brokerQty minus theoreticalQty." },
+        "theoreticalQty": { "$ref": "#/$defs/decimal" },
+        "brokerQty": { "$ref": "#/$defs/decimal" },
+        "drift": { "$ref": "#/$defs/decimal", "description": "brokerQty minus theoreticalQty." },
         "suggestedAction": { "$ref": "#/$defs/suggestedAction" }
       }
     },
@@ -157,7 +169,7 @@
       "additionalProperties": false,
       "required": ["qty", "avgEntry", "openEntries", "marketPosition"],
       "properties": {
-        "qty": { "type": "integer", "description": "Signed theoretical contracts." },
+        "qty": { "$ref": "#/$defs/decimal", "description": "Signed theoretical quantity." },
         "avgEntry": { "$ref": "#/$defs/decimal" },
         "openEntries": { "type": "array", "items": { "type": "string" } },
         "marketPosition": { "$ref": "#/$defs/marketPosition" }
@@ -181,13 +193,11 @@
     },
     "state": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["version", "config", "events", "sealed"],
+      "additionalProperties": true,
+      "required": ["version", "engine"],
       "properties": {
-        "version": { "const": 1 },
-        "config": { "$ref": "#/$defs/config" },
-        "events": { "type": "array", "items": { "$ref": "#/$defs/event" } },
-        "sealed": { "type": "boolean" }
+        "version": { "type": "integer" },
+        "engine": { "type": "string", "enum": ["pl2cs", "pine2py"] }
       }
     }
   }

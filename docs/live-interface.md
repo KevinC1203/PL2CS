@@ -2,7 +2,9 @@
 
 Language-neutral contract for an incremental strategy session. PL2CS implements it on `ILiveStrategy` / `LiveSession`. The same field names, enum values, and semantics are the contract the Python engine follows, so a host can wrap either runtime.
 
-Prices and cash amounts are decimal strings in JSON (the engine writes the round-trip form of its binary value, which may use an exponent). Timestamps are exchange-local ISO-8601 with a numeric offset, for example `2024-06-03T09:00:00+08:00`.
+`schemas/live-interface.v1.json` is shared verbatim with pine2py. Do not reformat it. `LiveInterfaceTests` locks its SHA-256.
+
+Prices, cash amounts, and quantities are decimal strings in JSON. This engine writes a whole-number quantity in integer canonical form (`"1"`, `"-2"`). A price uses the round-trip form of its binary value, which may use an exponent. Timestamps are exchange-local ISO-8601 with a numeric offset, for example `2024-06-03T09:00:00+08:00`. When `timezone` is set, that offset is the IANA zone's offset at the wall-clock time. Otherwise `timeOffset` is used. An unknown or ambiguous zone falls back to `timeOffset`.
 
 ## Owner decisions
 
@@ -20,13 +22,15 @@ Prices and cash amounts are decimal strings in JSON (the engine writes the round
 - `Warmup(historical bars per series)` — replays history. Intents are discarded. The theoretical position and the study state are built. The last warmed bar stays open so a later live bar can continue the same session. A finished backtest calls `Complete`.
 - `OnBar(seriesId, bar) -> intents` — one completed OHLCV bar. `time` is the exchange timestamp.
 - `OnTick(seriesId, tick) -> intents` — `Tick` mode only. The engine maintains the forming bar.
-- `OnFill(FillReport)` — `intentId`, `price`, `qty`, `time`. The theoretical model fills itself with its existing bar rules. The broker fill is stored for reconciliation and slippage. It does not change the theoretical position.
-- `Reconcile(BrokerPositionSnapshot) -> ReconcileReport` — `theoreticalQty`, `brokerQty`, `drift` (`brokerQty - theoreticalQty`), `suggestedAction`. No auto-correction. `suggestedAction` is `None` when `drift` is 0 and `Review` otherwise.
-- `SaveState() -> JSON` — a versioned blob (`version` is `1`). `RestoreState(blob)` rebuilds the session by replaying that blob through a new strategy instance from the same factory. Restore plus the bars that follow equals an uninterrupted run.
+- `OnFill(FillReport)` — `intentId`, `price`, `qty`, `time`. `qty` is a decimal string. The theoretical model fills itself with its existing bar rules. The broker fill is stored for reconciliation and slippage. It does not change the theoretical position. A fractional or unreadable futures quantity is kept on the fill and does not throw.
+- `Reconcile(BrokerPositionSnapshot) -> ReconcileReport` — `theoreticalQty`, `brokerQty`, `drift` (`brokerQty - theoreticalQty`), `suggestedAction`. Every quantity is a decimal string. No auto-correction. `suggestedAction` is `None` when both quantities are whole numbers and `drift` is `"0"`. It is `Review` when they differ, or when either quantity is fractional or not a decimal string.
+- `SaveState() -> JSON` — `{ "version": 1, "engine": "pl2cs", ... }`. The shared `state` object requires only `version` and `engine`; the rest of the blob is this engine's replay log. `RestoreState(blob)` rebuilds the session by replaying that log through a new strategy instance from the same factory. Restore plus the bars that follow equals an uninterrupted run. A blob whose `engine` is not `pl2cs` is rejected.
 - `Complete()` — the host signals that the session (or a finite replay file) has ended. The open bar is committed. End-of-data `setexitonclose` is applied. The call is idempotent and returns the intents produced while closing. A backtest calls it so the final bar matches a finished historical run. A later `OnBar` after `Complete` is rejected.
-- Position query — `qty` (signed contracts), `avgEntry` (decimal string; `"0"` when flat), `openEntries` (entry names still open), `marketPosition` (`Flat`, `Long`, or `Short`).
+- Position query — `qty` (signed decimal string, integer canonical form), `avgEntry` (decimal string; `"0"` when flat), `openEntries` (entry names still open), `marketPosition` (`Flat`, `Long`, or `Short`).
 
-`config.stopMode` is `Local` or `Broker`. It is the mode of orders the study does not tag itself. The host may change it between orders with `SetStopMode`. There is no study syntax for a per-order mode; the mode in force when the engine builds the order is the one that order keeps.
+`config.stopMode` is `Local` or `Broker`. It is the default mode. `config.stopModes` is an optional map from `orderName` to `Local` or `Broker`; a name in the map wins over `stopMode`. The host may change the default between orders with `SetStopMode`. There is no study syntax for a per-order mode. `End of Day Exit` stays `Local` unless `stopModes` names it, because that order is an engine market rather than a resting stop.
+
+`initialCapital`, `marginLong`, and `marginShort` are accepted on `config` and stored in the state blob. The fill engine does not size a position from them and has no margin model.
 
 `sessionTemplateId` `calendar-day` (the default) ends the session on a calendar-date change. `continuous` does not. Any other id is stored and treated as `calendar-day`. `Complete` is always a session end.
 
@@ -39,10 +43,10 @@ Prices and cash amounts are decimal strings in JSON (the engine writes the round
 | `kind` | `order` |
 | `intentId` | Deterministic `strategyId:barIndex:orderName:seq` |
 | `action` | `Buy`, `Sell`, `SellShort`, `BuyToCover` |
-| `qty` | Positive contract count |
+| `qty` | Positive decimal string. This engine emits an integer canonical form such as `"1"`. |
 | `orderType` | `Market`, `Limit`, `Stop`, `StopLimit` |
-| `price` | Decimal string. `"0"` on a market. The limit price on a limit. |
-| `stopPrice` | Decimal string. The trigger on a stop. `"0"` otherwise. |
+| `price` | Decimal string. `"0"` when the order has no limit, including every market and stop. |
+| `stopPrice` | Decimal string. The trigger on a stop. `"0"` when the order has no stop. |
 | `timing` | `ThisBarClose`, `NextBarOpen`, `Intrabar` |
 | `stopMode` | `Local`, `Broker` |
 | `orderName` | Study signal name |
@@ -60,10 +64,10 @@ Prices and cash amounts are decimal strings in JSON (the engine writes the round
 ## State blob
 
 ```json
-{ "version": 1, "config": {}, "events": [], "sealed": false }
+{ "version": 1, "engine": "pl2cs", "config": {}, "events": [], "sealed": false }
 ```
 
-`events[]` is the input log: `warmup`, `bar`, `tick`, `fill`. Restore replays it. `sealed` means `Complete` had been called.
+The shared schema requires `version` and `engine` (`pl2cs` or `pine2py`) and allows further properties. `events[]` is this engine's input log: `warmup`, `bar`, `tick`, `fill`. Restore replays it. `sealed` means `Complete` had been called.
 
 ## What a backtest is
 
