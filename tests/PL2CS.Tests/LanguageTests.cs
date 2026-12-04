@@ -130,10 +130,10 @@ public class LanguageTests
     [Fact]
     public void Missing_zero_arg_function_is_an_error()
     {
-        var compiled = PowerLanguageCompiler.Compile("vars: x(0);\nx = _KVfEntryH_;\n");
+        var compiled = PowerLanguageCompiler.Compile("vars: x(0);\nx = _MissingFunc_;\n");
         Assert.False(compiled.Success);
         var d = Assert.Single(compiled.Diagnostics, d => d.Code == "PL0300");
-        Assert.Contains("_KVfEntryH_", d.Message);
+        Assert.Contains("_MissingFunc_", d.Message);
     }
 
     [Fact]

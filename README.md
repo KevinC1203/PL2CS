@@ -2,7 +2,7 @@ English | [繁體中文](README.zh-TW.md)
 
 # PL2CS
 
-PowerLanguage / EasyLanguage → C# transpiler, a bar-by-bar runtime, and a MultiCharts parity checker. It is the C# sister of [pine2py](https://github.com/KevinC1203/pine2py): a small, SOLID library that [Algo_Trader](https://github.com/KevinC1203/Algo_Trader) can reference without taking a dependency on a broker SDK.
+PowerLanguage / EasyLanguage → C# transpiler, a bar-by-bar runtime, and a MultiCharts parity checker. It is the C# sister of pine2py: a small, SOLID library that Algo_Trader can reference without taking a dependency on a broker SDK.
 
 Everything numeric is `double`. Unsupported syntax and unknown functions are diagnostics with line, column, and a code. They are never compiled as a silent `0`.
 
