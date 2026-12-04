@@ -12,9 +12,9 @@ Everything numeric is `double`. Unsupported syntax and unknown functions are dia
 | --- | --- |
 | `src/PL2CS.Core` | Lexer, recursive-descent parser, typed AST, semantic checks, C# generator, JSON IR. `LibraryManifest.g.cs` lists the 522 MultiCharts function names. |
 | `src/PL2CS.Runtime` | Event-driven bar engine, MultiCharts fill simulator, `IStrategy` / `IPowerLanguageCompiler`. `Lib/` is the series-function engine; `Lib/Generated` is one class per function; `Lib/library.json` is the same list with input modes. |
-| `src/PL2CS.Cli` | `pl2cs transpile`, `pl2cs backtest`, `pl2cs verify`, `pl2cs golden` |
-| `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library, optional MC sample parity |
-| `docs/` | `architecture.md` (engine and samples), `library.md` (routing, backtest defaults, regeneration) |
+| `src/PL2CS.Cli` | `pl2cs transpile`, `pl2cs backtest`, `pl2cs golden` |
+| `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library |
+| `docs/` | `architecture.md` (engine), `library.md` (routing, backtest defaults, regeneration) |
 | `tools/libgen` | `libgen.py` rewrites the generated library from a local MultiCharts export. The export is not in this repo. |
 | `tools/golden` | `golden_export.el`, the MultiCharts indicator `pl2cs golden` compares against |
 | `examples/cross_close.el` | Small strategy: buy next bar when close crosses over the prior close, and sell this bar on close when close is below open |
@@ -26,19 +26,17 @@ Everything numeric is `double`. Unsupported syntax and unknown functions are dia
 ```bash
 dotnet build PL2CS.slnx
 dotnet run --project src/PL2CS.Cli -- transpile strategy.el -o out/Strategy.cs --ir out/Strategy.ir.json
-dotnet run --project src/PL2CS.Cli -- backtest strategy.el --data bars.csv --data2 bars2.csv --tick 1 --point 200
+dotnet run --project src/PL2CS.Cli -- backtest strategy.el --data bars.csv --data2 bars2.csv --tick 1 --point 1
 dotnet run --project src/PL2CS.Cli -- golden tools/golden/golden_export.el --data bars.txt --mc golden.csv --maxbarsback 50
-PL2CS_MC_SAMPLES=/path/to/mc-samples PL2CS_MC_BATCH2=/path/to/mc-batch2 \
-  dotnet run --project src/PL2CS.Cli -- verify --samples "$PL2CS_MC_SAMPLES" --batch2 "$PL2CS_MC_BATCH2"
 dotnet test PL2CS.slnx -c Release
 ```
 
 From another project:
 
 ```csharp
-var compiled = new RoslynPowerLanguageCompiler().Compile(source, new CompileRequest { ClassName = "Ob" });
+var compiled = new RoslynPowerLanguageCompiler().Compile(source, new CompileRequest { ClassName = "MyStrategy" });
 var result = compiled.Run(
-    new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200 },
+    new Instrument { Symbol = "SYM", TickSize = 1, PointValue = 1 },
     BarFile.Load("data1.csv"),
     BarFile.Load("data2.csv"));
 ```
@@ -50,11 +48,11 @@ var result = compiled.Run(
 - `double` prices and P&L. Tick rounding: buy stops and sell limits round up to `TickSize`; sell stops and buy limits round down, except a value within 0.006 of the next tick snaps up (`23254.995 → 23255`, `23332.98 → 23332`, `21619.989 → 21619`).
 - `CurrentBar` starts at 1 on the first bar after `MaxBarsBack`. Reserved bars are not calculated. Without a user value, `MaxBarsBack` is the larger of the detected constant lookback and `Instrument.MinBarsBack` (MultiCharts' signal default is 50). `Instrument.SpecifiedMaxBarsBack` replaces that: the same number is reserved on every data series, and calculation waits until each series has that many bars.
 - `SetStopLoss` is live for the rest of the entry bar (the path after the fill) and, if it does not fill there, for the next bar. After that stop exits, an entry stop that was already working can still fill later on the same path and the stop rearms from the new price. `SetProfitTarget` is a next-bar order: its amount is marked at the close, and an amount of 0 or less is ignored. `setstopposition` is the default (dollars for the whole position); `setstopcontract` is per contract. `setexitonclose` flattens on the last bar of the day.
-- `OpenPositionProfit` is the close mark minus one entry commission per contract. The exit commission is charged when the trade closes. `CommissionPerFill` is deducted on each fill. Batch 2 charges 625 per fill, so a one-contract round turn costs 1,250.
+- `OpenPositionProfit` is the close mark minus one entry commission per contract. The exit commission is charged when the trade closes. `CommissionPerFill` is deducted on each fill. A round turn is two fills.
 - `Month(Date)` is the integer month inside EasyLanguage `YYYMMDD`. Floating-point `date/100` leaves the day behind (July 8 becomes 7.08), so `month(date) <> 7` would never be false.
 - `PositionProfit(1)` is the last **closed** trade, not the open profit. `EntryPrice(0)` is the open entry; `EntryPrice(n)` is the nth last closed entry.
 - `vars: c1(c)` parses as a series initializer. The same form accepts `c` / `close`, `o` / `open`, `h` / `high`, `l` / `low`, `v` / `volume`, `d` / `date`, and `t` / `time`. The variable starts at 0, and the compiler emits warning `PL0110`, because MultiCharts' initial value for a series initializer is unverified.
-- `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range (this is what the OB stop distances match). `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` seeds with the price on the first calculated bar (after `MaxBarsBack`), then `Factor * Price + (1 - Factor) * XAvg` with `Factor = 2 / (Length + 1)`.
+- `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range. `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` seeds with the price on the first calculated bar (after `MaxBarsBack`), then `Factor * Price + (1 - Factor) * XAvg` with `Factor = 2 / (Length + 1)`.
 - `Summation` adds `Price[0]` through `Price[Length - 1]`, newest first. `StdDev` uses divisor `Length` when the data type is 1 (population) and `Length - 1` otherwise, and returns 0 when that variance is not positive.
 - `HighD` / `LowD` / `CloseD` / `OpenD` (`OHLCPeriodsAgo`, 50 days) and `HighD2` / `LowD2` / `CloseD2` / `OpenD2` (`OHLCPeriodsAgo2`, 300 days) split bars on the calendar date, so a night session that crosses midnight is two days. Days are tracked from CurrentBar 1 (the first calculated bar): bars reserved by `MaxBarsBack` are never seen, the first day can be partial, and a day not seen yet (or past the cap) returns -1. `LL = min(LL, LowD(n))` therefore reads -1 until n days have been calculated. `CloseD2` is this built-in.
 - `F(...)[k]` always uses the generated class. A price-only function is evaluated k bars back with `ExecOffset = k`. A series function reads that call site's history. A bar count such as `HighestBar(...)[k]` adds `ExecOffset`, so the result stays relative to the current bar.
@@ -78,20 +76,4 @@ Series functions advance on every calculated bar, including a call the strategy 
 
 MultiCharts function source is not in this repository. `python3 tools/libgen/libgen.py <export-dir>` rewrites `src/PL2CS.Runtime/Lib/Generated`, `src/PL2CS.Runtime/Lib/library.json`, and `src/PL2CS.Core/LibraryManifest.g.cs` from a local export, and copies no source text or comments. The export stays out of the repo.
 
-## Sample parity
-
-`pl2cs verify` reads Kevin's MultiCharts export (strategies, bar text, and the trade-list workbooks). The large CSV/xlsx files are not in git. Point `PL2CS_MC_SAMPLES` at the unzipped folder. The xUnit sample test returns immediately when that variable is unset or the folder is missing, so `dotnet test` still passes.
-
-`OB`, `TX_SX`, `os`, and `TE_BHSX` match the workbooks. The `GRlongwave1` and `TX_EKel14` rows are the last measurements from function phase 1, before the full 522-function rollout. Sample parity was not re-run after that rollout. `pl2cs verify` still compares `TX_EKel14` with 60 closed trades and net 2,064,600, and `GRlongwave1` with 36 closed trades and net 404,400.
-
-| Strategy | Fills vs MC | Closed trades | Net profit |
-| --- | --- | --- | --- |
-| `OB` (14-minute day) | **35 / 35** | 35 / 35 | **1,684,400** exact |
-| `TX_SX` (5-minute day) | **22 / 22** | 22 / 22 | **484,600** exact |
-| `os` (14-minute TX, 625/fill) | **17 / 17** | 17 / 17 | **−18,250** exact |
-| `GRlongwave1` (60-minute TX, 625/fill, MaxBarsBack 50) | **19 / 36** from the start | — | **311,100** vs **404,400**. The remaining gap is an entry-bar stop fill on 2026-08-05 |
-| `TE_BHSX` (15-minute TE, MaxBarsBack 400) | **33 / 33** | 33 / 33 | **2,179,750** exact |
-| `TX_EKel14` (14-minute + 56-minute Data2, MaxBarsBack 300) | not a full match | 71 vs 60 | **1,701,800** vs **2,064,600**. The Data2 start bar (first calculated bar) is later than MC's 2026-01-09 13:32, so `LowD` returns -1 for the first days |
-| `KVRevS02_CDP@TXF_5M` | not run | 87 in the workbook | **−433,350** in the workbook. Missing `_KVf*` sources |
-
-Fill rules and the earlier `TX_EKel14` notes are in [docs/architecture.md](docs/architecture.md). The `GRlongwave1` and `TX_EKel14` figures in that file are older than the phase-1 measurements in the table above. Routing, the series-function engine, and the backtest defaults are in [docs/library.md](docs/library.md).
+More of the fill rules are in [docs/architecture.md](docs/architecture.md). Routing, the series-function engine, and the backtest defaults are in [docs/library.md](docs/library.md).
