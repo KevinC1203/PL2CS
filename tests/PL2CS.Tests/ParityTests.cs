@@ -24,7 +24,8 @@ public class ParityTests
         Assert.Equal(22, sx.Got);
         Assert.Equal(484_600, sx.Net);
 
-        var ek = Run(compiler, inst, dir, "TX_EKel14.txt", "TX~ 14 分鐘.txt", "TX~ 56 分鐘.txt", "TX~  TX_EKel14 策略回測績效報告.xlsx", open: true);
+        var ekInst = new Instrument { Symbol = "TX", TickSize = 1, PointValue = 200, MinBarsBack = 50, SpecifiedMaxBarsBack = 300 };
+        var ek = Run(compiler, ekInst, dir, "TX_EKel14.txt", "TX~ 14 分鐘.txt", "TX~ 56 分鐘.txt", "TX~  TX_EKel14 策略回測績效報告.xlsx", open: true);
         Assert.True(ek.OpenMatches, "TX_EKel14 open entry should match trade 61");
         // Closed-trade parity is asserted when the engine reproduces all 60.
         // The literal `close > HH` rule does not fire the published 2026-01-09 short;
