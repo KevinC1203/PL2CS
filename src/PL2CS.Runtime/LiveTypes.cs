@@ -26,6 +26,31 @@ public static class LiveJson
         if (string.IsNullOrWhiteSpace(text)) return 0;
         return double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
     }
+
+    /// <summary>Integer canonical form, such as <c>"1"</c> or <c>"-2"</c>.</summary>
+    public static string Whole(long n) => n.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Parses a wire quantity. <paramref name="whole"/> is true when the value has no fraction.
+    /// Returns false for text that is not a decimal string. Never throws.
+    /// </summary>
+    public static bool TryQty(string? text, out decimal value, out bool whole)
+    {
+        value = 0;
+        whole = false;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return false;
+        whole = value == decimal.Truncate(value);
+        return true;
+    }
+
+    /// <summary>Whole values use the integer canonical form. Other values keep a plain decimal.</summary>
+    public static string CanonicalQty(decimal value)
+    {
+        if (value == decimal.Truncate(value) && value <= long.MaxValue && value >= long.MinValue)
+            return decimal.ToInt64(value).ToString(CultureInfo.InvariantCulture);
+        return value.ToString(CultureInfo.InvariantCulture);
+    }
 }
 
 public static class LiveClock
@@ -39,10 +64,35 @@ public static class LiveClock
         return text.StartsWith('-') && ts > TimeSpan.Zero ? -ts : ts;
     }
 
-    public static string Format(DateTime time, string? offsetText)
+    public static string Format(DateTime time, string? offsetText, string? timeZoneId = null)
     {
+        if (TryZoneOffset(time, timeZoneId, out var zoneOffset))
+        {
+            var wall = DateTime.SpecifyKind(time, DateTimeKind.Unspecified);
+            return new DateTimeOffset(wall, zoneOffset).ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
+        }
         var dto = new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Unspecified), Offset(offsetText));
         return dto.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Offset of an IANA zone for a wall-clock time. Unknown or ambiguous zones return false.</summary>
+    public static bool TryZoneOffset(DateTime time, string? timeZoneId, out TimeSpan offset)
+    {
+        offset = default;
+        if (string.IsNullOrWhiteSpace(timeZoneId)) return false;
+        TimeZoneInfo zone;
+        try { zone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId); }
+        catch (TimeZoneNotFoundException) { return false; }
+        catch (InvalidTimeZoneException) { return false; }
+        var wall = DateTime.SpecifyKind(time, DateTimeKind.Unspecified);
+        if (zone.IsInvalidTime(wall) || zone.IsAmbiguousTime(wall)) return false;
+        try
+        {
+            var utc = TimeZoneInfo.ConvertTimeToUtc(wall, zone);
+            offset = wall - utc;
+            return true;
+        }
+        catch (ArgumentException) { return false; }
     }
 
     public static DateTime Parse(string text)
@@ -104,6 +154,16 @@ public sealed class LiveConfig
     public int? SpecifiedMaxBarsBack { get; init; }
     public int MaxEntriesPerDirection { get; init; } = 1;
     public bool RecalculateOnData2Close { get; init; }
+    /// <summary>Per-order stop mode, keyed by order name. Missing names use <see cref="StopMode"/>.</summary>
+    public Dictionary<string, string>? StopModes { get; init; }
+    /// <summary>IANA zone for the offset written on exchange-local timestamps. Omitted means <see cref="TimeOffset"/>.</summary>
+    public string? Timezone { get; init; }
+    /// <summary>Accepted and stored. The fill engine does not size positions from it.</summary>
+    public string? InitialCapital { get; init; }
+    /// <summary>Accepted and stored. The fill engine has no margin model.</summary>
+    public string? MarginLong { get; init; }
+    /// <summary>Accepted and stored. The fill engine has no margin model.</summary>
+    public string? MarginShort { get; init; }
 
     public string IntervalOf(string seriesId)
     {
@@ -161,9 +221,9 @@ public sealed class LiveBar
     public string Close { get; init; } = "0";
     public string Volume { get; init; } = "0";
 
-    public static LiveBar From(Bar bar, string? offset) => new()
+    public static LiveBar From(Bar bar, string? offset, string? timeZoneId = null) => new()
     {
-        Time = LiveClock.Format(bar.Time, offset),
+        Time = LiveClock.Format(bar.Time, offset, timeZoneId),
         Open = LiveJson.Dec(bar.Open),
         High = LiveJson.Dec(bar.High),
         Low = LiveJson.Dec(bar.Low),
@@ -190,7 +250,7 @@ public abstract class LiveIntent
 public sealed class OrderIntent : LiveIntent
 {
     public string Action { get; init; } = "";
-    public int Qty { get; init; }
+    public string Qty { get; init; } = "1";
     public string OrderType { get; init; } = "";
     public string Price { get; init; } = "0";
     public string StopPrice { get; init; } = "0";
@@ -212,29 +272,29 @@ public sealed class FillReport
 {
     public string IntentId { get; init; } = "";
     public string Price { get; init; } = "0";
-    public int Qty { get; init; }
+    public string Qty { get; init; } = "0";
     public string Time { get; init; } = "";
 }
 
 public sealed class BrokerPositionSnapshot
 {
     public string Symbol { get; init; } = "";
-    public int Qty { get; init; }
+    public string Qty { get; init; } = "0";
     public string? AvgPrice { get; init; }
     public string? Time { get; init; }
 }
 
 public sealed class ReconcileReport
 {
-    public int TheoreticalQty { get; init; }
-    public int BrokerQty { get; init; }
-    public int Drift { get; init; }
+    public string TheoreticalQty { get; init; } = "0";
+    public string BrokerQty { get; init; } = "0";
+    public string Drift { get; init; } = "0";
     public string SuggestedAction { get; init; } = "None";
 }
 
 public sealed class LivePosition
 {
-    public int Qty { get; init; }
+    public string Qty { get; init; } = "0";
     public string AvgEntry { get; init; } = "0";
     public List<string> OpenEntries { get; init; } = [];
     public string MarketPosition { get; init; } = "Flat";
@@ -253,6 +313,7 @@ public sealed class LiveEvent
 public sealed class LiveState
 {
     public int Version { get; init; } = 1;
+    public string Engine { get; init; } = "pl2cs";
     public LiveConfig? Config { get; init; }
     public List<LiveEvent> Events { get; init; } = [];
     public bool Sealed { get; init; }

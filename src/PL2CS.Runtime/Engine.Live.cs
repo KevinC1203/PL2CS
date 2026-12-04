@@ -19,6 +19,7 @@ public sealed partial class StrategyContext
     private int _barStatus = 2;
     private string _fillTiming = "Intrabar";
     private string _orderStopMode = "Local";
+    private readonly Dictionary<string, string> _stopModes = new(StringComparer.Ordinal);
     private string _strategyId = "strategy";
     private string _sessionTemplate = "calendar-day";
 
@@ -29,11 +30,23 @@ public sealed partial class StrategyContext
 
     internal void UseSink(List<LiveIntent>? sink) => _sink = sink;
 
-    internal void ConfigureLive(string strategyId, string stopMode, string sessionTemplate)
+    internal void ConfigureLive(string strategyId, string stopMode, string sessionTemplate, IReadOnlyDictionary<string, string>? stopModes)
     {
         if (!string.IsNullOrWhiteSpace(strategyId)) _strategyId = strategyId;
         if (stopMode is "Local" or "Broker") _orderStopMode = stopMode;
         if (!string.IsNullOrWhiteSpace(sessionTemplate)) _sessionTemplate = sessionTemplate;
+        _stopModes.Clear();
+        if (stopModes == null) return;
+        foreach (var kv in stopModes)
+            if (kv.Value is "Local" or "Broker")
+                _stopModes[kv.Key] = kv.Value;
+    }
+
+    private string ModeFor(string? orderName)
+    {
+        if (!string.IsNullOrEmpty(orderName) && _stopModes.TryGetValue(orderName, out var mode))
+            return mode;
+        return _orderStopMode;
     }
 
     internal void SetStopModeLive(string mode)
@@ -157,7 +170,7 @@ public sealed partial class StrategyContext
                 Qty = Math.Abs(_pos),
                 Kind = OrderPriceKind.Market,
                 When = OrderWhen.ThisBarOnClose,
-                StopMode = "Local",
+                StopMode = _stopModes.TryGetValue("End of Day Exit", out var eodMode) ? eodMode : "Local",
                 EmitOnFill = false
             };
             _fillTiming = "ThisBarClose";
@@ -236,7 +249,7 @@ public sealed partial class StrategyContext
         if (_pos != 0) names.Add(string.IsNullOrEmpty(_entrySignal) ? (_pos > 0 ? "Buy" : "SellShort") : _entrySignal);
         return new LivePosition
         {
-            Qty = _pos,
+            Qty = LiveJson.Whole(_pos),
             AvgEntry = _pos == 0 ? "0" : LiveJson.Dec(_entry),
             OpenEntries = names,
             MarketPosition = _pos > 0 ? "Long" : _pos < 0 ? "Short" : "Flat"
@@ -465,7 +478,7 @@ public sealed partial class StrategyContext
         od.Timing = timing;
         od.IntentId = NextIntentId(string.IsNullOrEmpty(od.Signal) ? "Order" : od.Signal);
         od.ReplacesIntentId = replaces;
-        if (string.IsNullOrEmpty(od.StopMode)) od.StopMode = _orderStopMode;
+        if (string.IsNullOrEmpty(od.StopMode)) od.StopMode = ModeFor(od.Signal);
         _resting.Add(od);
         _sink.Add(ToOrder(od));
     }
@@ -490,7 +503,7 @@ public sealed partial class StrategyContext
             OrderSide.SellShort => "SellShort",
             _ => "BuyToCover"
         },
-        Qty = Math.Max(1, (int)Math.Round(Math.Abs(od.Qty))),
+        Qty = LiveJson.Whole(Math.Max(1, (int)Math.Round(Math.Abs(od.Qty)))),
         OrderType = od.Kind switch
         {
             OrderPriceKind.Stop => "Stop",
@@ -500,7 +513,7 @@ public sealed partial class StrategyContext
         Price = od.Kind == OrderPriceKind.Limit ? LiveJson.Dec(od.Price) : "0",
         StopPrice = od.Kind == OrderPriceKind.Stop ? LiveJson.Dec(od.Price) : "0",
         Timing = string.IsNullOrEmpty(od.Timing) ? _fillTiming : od.Timing,
-        StopMode = od.StopMode is "Broker" or "Local" ? od.StopMode : _orderStopMode,
+        StopMode = od.StopMode is "Broker" or "Local" ? od.StopMode : ModeFor(od.Signal),
         OrderName = od.Signal,
         FromEntry = od.FromEntry,
         OcoGroup = od.OcoGroup,
@@ -523,7 +536,7 @@ public sealed partial class StrategyContext
 
     private void PrepareOrder(WorkingOrder order, OrderPriceKind kind)
     {
-        order.StopMode = _orderStopMode;
-        order.EmitOnFill = kind != OrderPriceKind.Market && _orderStopMode != "Broker";
+        order.StopMode = ModeFor(order.Signal);
+        order.EmitOnFill = kind != OrderPriceKind.Market && order.StopMode != "Broker";
     }
 }

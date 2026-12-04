@@ -49,7 +49,7 @@ var result = compiled.Run(
 
 `LiveSession` (`ILiveStrategy`) is the incremental session. `Initialize` sets the symbol, the series, `BarClose` or `Tick` mode, max bars back, point value, and the session template. `Warmup` replays history and discards intents while the theoretical position is built. `OnBar` and `OnTick` return order intents. `OnFill` records a broker fill and does not change that position. `Reconcile` reports drift. `SaveState` / `RestoreState` round-trip a versioned JSON blob. `Complete` ends the session so the final bar matches a finished backtest.
 
-A batch backtest is that same session: the series is warmed up, then the session is completed. The contract is [docs/live-interface.md](docs/live-interface.md) and [schemas/live-interface.v1.json](schemas/live-interface.v1.json).
+A batch backtest is that same session: the series is warmed up, then the session is completed. The contract is [docs/live-interface.md](docs/live-interface.md). [schemas/live-interface.v1.json](schemas/live-interface.v1.json) is shared verbatim with pine2py.
 
 ```bash
 dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --data2 bars2.csv --mode BarClose --stop-mode Local

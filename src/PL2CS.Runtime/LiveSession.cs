@@ -30,6 +30,12 @@ public sealed class LiveSession : ILiveStrategy
             throw new ArgumentException("mode must be BarClose or Tick.", nameof(config));
         if (config.StopMode is not ("Local" or "Broker"))
             throw new ArgumentException("stopMode must be Local or Broker.", nameof(config));
+        if (config.StopModes != null)
+        {
+            foreach (var kv in config.StopModes)
+                if (kv.Value is not ("Local" or "Broker"))
+                    throw new ArgumentException($"stopModes['{kv.Key}'] must be Local or Broker.", nameof(config));
+        }
         if (string.IsNullOrWhiteSpace(config.StrategyId))
             throw new ArgumentException("strategyId is required.", nameof(config));
         if (string.IsNullOrWhiteSpace(config.SessionTemplateId))
@@ -65,10 +71,10 @@ public sealed class LiveSession : ILiveStrategy
         {
             var map = new Dictionary<string, List<LiveBar>>
             {
-                ["Data1"] = data1.Select(b => LiveBar.From(b, _config.TimeOffset)).ToList()
+                ["Data1"] = data1.Select(b => LiveBar.From(b, _config.TimeOffset, _config.Timezone)).ToList()
             };
             if (data2 != null)
-                map["Data2"] = data2.Select(b => LiveBar.From(b, _config.TimeOffset)).ToList();
+                map["Data2"] = data2.Select(b => LiveBar.From(b, _config.TimeOffset, _config.Timezone)).ToList();
             _events.Add(new LiveEvent { Type = "warmup", Historical = map });
         }
     }
@@ -125,6 +131,7 @@ public sealed class LiveSession : ILiveStrategy
     public void OnFill(FillReport fill)
     {
         Ensure();
+        // A fractional or unreadable futures quantity is recorded and does not move the book.
         _brokerFills.Add(fill);
         if (_recording)
             _events.Add(new LiveEvent { Type = "fill", Fill = fill });
@@ -133,13 +140,25 @@ public sealed class LiveSession : ILiveStrategy
     public ReconcileReport Reconcile(BrokerPositionSnapshot snapshot)
     {
         Ensure();
-        int theo = Position.Qty;
-        int drift = snapshot.Qty - theo;
+        var theoText = Position.Qty;
+        bool theoOk = LiveJson.TryQty(theoText, out var theo, out var theoWhole);
+        bool brokerOk = LiveJson.TryQty(snapshot.Qty, out var broker, out var brokerWhole);
+        if (!theoOk || !brokerOk || !theoWhole || !brokerWhole)
+        {
+            return new ReconcileReport
+            {
+                TheoreticalQty = theoOk ? LiveJson.CanonicalQty(theo) : theoText,
+                BrokerQty = brokerOk ? LiveJson.CanonicalQty(broker) : "0",
+                Drift = theoOk && brokerOk ? LiveJson.CanonicalQty(broker - theo) : "0",
+                SuggestedAction = "Review"
+            };
+        }
+        var drift = broker - theo;
         return new ReconcileReport
         {
-            TheoreticalQty = theo,
-            BrokerQty = snapshot.Qty,
-            Drift = drift,
+            TheoreticalQty = LiveJson.CanonicalQty(theo),
+            BrokerQty = LiveJson.CanonicalQty(broker),
+            Drift = LiveJson.CanonicalQty(drift),
             SuggestedAction = drift == 0 ? "None" : "Review"
         };
     }
@@ -147,7 +166,7 @@ public sealed class LiveSession : ILiveStrategy
     public string SaveState()
     {
         Ensure();
-        var state = new LiveState { Version = 1, Config = _config, Events = _events, Sealed = _sealed };
+        var state = new LiveState { Version = 1, Engine = "pl2cs", Config = _config, Events = _events, Sealed = _sealed };
         return JsonSerializer.Serialize(state, LiveJson.Options);
     }
 
@@ -157,6 +176,8 @@ public sealed class LiveSession : ILiveStrategy
             ?? throw new InvalidOperationException("State blob is empty.");
         if (state.Version != 1)
             throw new InvalidOperationException($"Unsupported live state version {state.Version}.");
+        if (!string.Equals(state.Engine, "pl2cs", StringComparison.Ordinal))
+            throw new InvalidOperationException($"State engine '{state.Engine}' is not pl2cs.");
         if (state.Config == null)
             throw new InvalidOperationException("State blob is missing config.");
         _recording = false;
@@ -225,7 +246,7 @@ public sealed class LiveSession : ILiveStrategy
     {
         _config = config;
         _ctx = new StrategyContext(config.ToInstrument(), [], null);
-        _ctx.ConfigureLive(config.StrategyId, config.StopMode, config.SessionTemplateId);
+        _ctx.ConfigureLive(config.StrategyId, config.StopMode, config.SessionTemplateId, config.StopModes);
         _strategy = _factory(_ctx);
         _ctx.Bind(_strategy);
         _events = [];

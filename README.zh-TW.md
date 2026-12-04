@@ -49,7 +49,7 @@ var result = compiled.Run(
 
 `LiveSession`（`ILiveStrategy`）是增量的工作階段。`Initialize` 設定商品、序列、`BarClose` 或 `Tick` 模式、最大回溯根數、點值與交易時段範本。`Warmup` 重播歷史並丟棄委託意圖，同時把理論部位建立起來。`OnBar` 與 `OnTick` 回傳委託意圖。`OnFill` 記錄券商成交，不改動理論部位。`Reconcile` 回報部位落差。`SaveState` / `RestoreState` 以帶版本的 JSON 往返。`Complete` 結束工作階段，讓最後一根 bar 與一份做完的回測一致。
 
-批次回測就是同一個工作階段：先暖機整段序列，再結束工作階段。契約在 [docs/live-interface.md](docs/live-interface.md) 與 [schemas/live-interface.v1.json](schemas/live-interface.v1.json)。
+批次回測就是同一個工作階段：先暖機整段序列，再結束工作階段。契約在 [docs/live-interface.md](docs/live-interface.md)。[schemas/live-interface.v1.json](schemas/live-interface.v1.json) 與 pine2py 逐字共用。
 
 ```bash
 dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --data2 bars2.csv --mode BarClose --stop-mode Local
