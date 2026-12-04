@@ -30,6 +30,8 @@ Algo_Trader should take `IStrategy` and `IPowerLanguageCompiler` from `PL2CS.Run
 - A Data2 bar whose close falls strictly after the previous Data1 close and at or before the current Data1 close triggers another pass. Non-`intrabarpersist` variables reload again. `intrabarpersist` variables keep the value written by the earlier pass. Only the last pass submits orders.
 - `CurrentBar` is `max(0, barIndex + 1 - reserve)`. Without a user value, `reserve` is the larger of the detected lookback and `Instrument.MinBarsBack`, and Data2 uses its own detected lookback (an `Average(..., 240)` on Data2 reserves 240 Data2 bars, not the Data1 floor). With `SpecifiedMaxBarsBack`, that one number is the reserve on every series, and the script stays inactive until each series has that many bars. Reserved bars are not calculated. A variable left at its initial 0 therefore still satisfies `currentbar - sp < length` on the first active bars.
 
+`LiveSession` is the incremental form of this loop. True range, Data2 alignment, and day buckets are extended only through the bar being calculated. `BacktestEngine.Run` loads the whole series, warms the session up, and completes it, so a historical run is that session with every bar already in hand. The host contract is [live-interface.md](live-interface.md).
+
 ### Fills
 
 Orders generated on bar N for `next bar` are working on bar N+1 only. They are not resting GTC orders.

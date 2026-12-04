@@ -12,14 +12,15 @@ Everything numeric is `double`. Unsupported syntax and unknown functions are dia
 | --- | --- |
 | `src/PL2CS.Core` | Lexer, recursive-descent parser, typed AST, semantic checks, C# generator, JSON IR. `LibraryManifest.g.cs` lists the 522 MultiCharts function names. |
 | `src/PL2CS.Runtime` | Event-driven bar engine, MultiCharts fill simulator, `IStrategy` / `IPowerLanguageCompiler`. `Lib/` is the series-function engine; `Lib/Generated` is one class per function; `Lib/library.json` is the same list with input modes. |
-| `src/PL2CS.Cli` | `pl2cs transpile`, `pl2cs backtest`, `pl2cs golden` |
-| `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library |
-| `docs/` | `architecture.md` (engine), `library.md` (routing, backtest defaults, regeneration) |
+| `src/PL2CS.Cli` | `pl2cs transpile`, `pl2cs backtest`, `pl2cs golden`, `pl2cs live-replay` |
+| `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library, the live session |
+| `docs/` | `architecture.md` (engine), `library.md` (routing, backtest defaults, regeneration), `live-interface.md` (incremental session) |
+| `schemas/live-interface.v1.json` | Shared live-trading JSON contract |
 | `tools/libgen` | `libgen.py` rewrites the generated library from a local MultiCharts export. The export is not in this repo. |
 | `tools/golden` | `golden_export.el`, the MultiCharts indicator `pl2cs golden` compares against |
 | `examples/cross_close.el` | Small strategy: buy next bar when close crosses over the prior close, and sell this bar on close when close is below open |
 
-`PL2CS.Core` does not reference the runtime. `PL2CS.Runtime` references Core only to host the compiler. Strategies talk to `StrategyContext` (orders, series, daily OHLC). A live broker can ignore the built-in fill simulator and consume the same order stream.
+`PL2CS.Core` does not reference the runtime. `PL2CS.Runtime` references Core only to host the compiler. Strategies talk to `StrategyContext` (orders, series, daily OHLC). A host wraps `LiveSession` and consumes order intents; the engine keeps the theoretical position.
 
 ## Use
 
@@ -28,6 +29,7 @@ dotnet build PL2CS.slnx
 dotnet run --project src/PL2CS.Cli -- transpile strategy.el -o out/Strategy.cs --ir out/Strategy.ir.json
 dotnet run --project src/PL2CS.Cli -- backtest strategy.el --data bars.csv --data2 bars2.csv --tick 1 --point 1
 dotnet run --project src/PL2CS.Cli -- golden tools/golden/golden_export.el --data bars.txt --mc golden.csv --maxbarsback 50
+dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --mode BarClose
 dotnet test PL2CS.slnx -c Release
 ```
 
@@ -42,6 +44,16 @@ var result = compiled.Run(
 ```
 
 `IStrategy` is the bar callback. `IPowerLanguageCompiler` is the front door Algo_Trader can wrap.
+
+## Live interface
+
+`LiveSession` (`ILiveStrategy`) is the incremental session. `Initialize` sets the symbol, the series, `BarClose` or `Tick` mode, max bars back, point value, and the session template. `Warmup` replays history and discards intents while the theoretical position is built. `OnBar` and `OnTick` return order intents. `OnFill` records a broker fill and does not change that position. `Reconcile` reports drift. `SaveState` / `RestoreState` round-trip a versioned JSON blob. `Complete` ends the session so the final bar matches a finished backtest.
+
+A batch backtest is that same session: the series is warmed up, then the session is completed. The contract is [docs/live-interface.md](docs/live-interface.md). [schemas/live-interface.v1.json](schemas/live-interface.v1.json) is shared verbatim with pine2py.
+
+```bash
+dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --data2 bars2.csv --mode BarClose --stop-mode Local
+```
 
 ## MultiCharts behavior the engine reproduces
 
