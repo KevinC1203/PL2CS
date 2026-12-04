@@ -15,7 +15,7 @@ public readonly record struct Bar(DateTime Time, double Open, double High, doubl
 
 public sealed class Instrument
 {
-    public string Symbol { get; init; } = "TX";
+    public string Symbol { get; init; } = "";
     public double TickSize { get; init; } = 1;
     public double PriceScale { get; init; } = 1;
     public double MinMove { get; init; } = 1;
