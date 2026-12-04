@@ -370,7 +370,7 @@ public class FunctionGoldenTests
     [Fact]
     public void Ld_is_an_alias_of_Ltd_last_weekday_of_month_minus_business_days()
     {
-        // Semantics (Kevin: LD is LTD): last weekday of the current month, then daysAgo
+        // Semantics (LD is LTD): last weekday of the current month, then daysAgo
         // weekdays earlier. February is always 28 days (leap-year 29 is not used as the seed).
         const string src = """
             vars: a(0), b(0), c(0), d(0), e(0), f(0), g(0);
