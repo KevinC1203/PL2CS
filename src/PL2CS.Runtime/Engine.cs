@@ -65,6 +65,12 @@ public sealed class BacktestResult
 public sealed class NumVar
 {
     private readonly List<double> _hist = [];
+    /// <summary>Position in the context's variable list; identifies the variable as a series input.</summary>
+    public int Id { get; internal set; } = -1;
+    /// <summary>The k-th committed value (k = 0 is the first calculated bar); the initial value outside the history.</summary>
+    internal double Committed(int k) => (uint)k < (uint)_hist.Count ? _hist[k] : _init;
+    /// <summary>Values committed at the end of each calculated bar, oldest first.</summary>
+    public IReadOnlyList<double> History => _hist;
     private readonly double _init;
     public bool IntrabarPersist { get; }
     public double Value;
@@ -90,7 +96,7 @@ public sealed class NumVar
     public void Commit() => _hist.Add(Value);
 }
 
-public sealed class StrategyContext
+public sealed partial class StrategyContext
 {
     private readonly Instrument _inst;
     private readonly List<Bar> _d1;
@@ -99,6 +105,7 @@ public sealed class StrategyContext
     private int _firstCalc = -1;
     private readonly List<(DateTime Date, int Start, int End, double O, double H, double L, double C)> _days = [];
     private readonly List<NumVar> _vars = [];
+    private readonly Dictionary<string, NumVar> _byName = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<double> _tr1 = [];
     private readonly List<double> _tr2 = [];
     private readonly List<WorkingOrder> _pending = [];
@@ -153,13 +160,20 @@ public sealed class StrategyContext
 
     public NumVar Define(string name, double init, bool intrabar)
     {
-        var v = new NumVar(init, intrabar);
+        var v = new NumVar(init, intrabar) { Id = _vars.Count };
         _vars.Add(v);
+        _byName[name] = v;
         return v;
     }
 
+    /// <summary>A declared strategy variable by name (for probes and golden comparisons), or null.</summary>
+    public NumVar? Variable(string name) => _byName.TryGetValue(name, out var v) ? v : null;
+    /// <summary>Bar index of CurrentBar 1, or -1 before the first calculated bar.</summary>
+    public int FirstCalculatedIndex => _firstCalc;
+
     public void BeginPass(bool reloadNonPersistOnly)
     {
+        _passNo++;
         foreach (var v in _vars)
         {
             if (reloadNonPersistOnly && v.IntrabarPersist) continue;
@@ -174,6 +188,7 @@ public sealed class StrategyContext
 
     public void Commit()
     {
+        _mpHist.Add(MarketPosition);
         foreach (var v in _vars) v.Commit();
     }
 
@@ -230,19 +245,34 @@ public sealed class StrategyContext
         return ElDate(_d1[_exitBars[^k]].Date);
     }
 
-    public double LastTradingDate(double monthsAgo)
+    /// <summary>
+    /// Last weekday of the current month, then <paramref name="daysAgo"/> weekdays earlier
+    /// (Saturday and Sunday skipped). February is always treated as 28 days. LD and LTD are the same.
+    /// </summary>
+    public double LastTradingDate(double daysAgo)
     {
         var today = Bar.Date;
-        int shift = (int)monthsAgo;
-        var month = new DateTime(today.Year, today.Month, 1).AddMonths(-shift);
-        DateTime? last = null;
-        foreach (var b in _d1)
+        int last = today.Month switch
         {
-            if (b.Date.Year == month.Year && b.Date.Month == month.Month)
-                last = b.Date;
+            2 => 28,
+            4 or 6 or 9 or 11 => 30,
+            _ => 31
+        };
+        var d = new DateTime(today.Year, today.Month, last);
+        if (d.DayOfWeek == System.DayOfWeek.Sunday) d = d.AddDays(-2);
+        else if (d.DayOfWeek == System.DayOfWeek.Saturday) d = d.AddDays(-1);
+        // "for count = 1 to daysAgo": the body runs while count <= daysAgo, and only if daysAgo > 0.
+        for (int count = 1; count <= daysAgo; count++)
+        {
+            d = d.AddDays(-1);
+            if (d.DayOfWeek == System.DayOfWeek.Sunday) d = d.AddDays(-2);
+            else if (d.DayOfWeek == System.DayOfWeek.Saturday) d = d.AddDays(-1);
         }
-        return last == null ? 0 : ElDate(last.Value);
+        return ElDate(d);
     }
+
+    public double LD(double daysAgo) => LastTradingDate(daysAgo);
+    public double LTD(double daysAgo) => LastTradingDate(daysAgo);
 
     public void SetExitOnClose() => _exitOnClose = true;
     public void SetStopMode(bool perContract) => _stopPerContract = perContract;
@@ -299,8 +329,12 @@ public sealed class StrategyContext
             double d = Read(s.Slot, s.Stream, s.Shift + k) - mean;
             acc += d * d;
         }
-        double div = dataType >= 2 && n > 1 ? n - 1 : n;
-        return Math.Sqrt(acc / div);
+        // VariancePS: the divisor is Len for DataType 1 (population) and Len - 1 for any other
+        // DataType (sample). StandardDev returns 0 unless the variance is positive.
+        double div = dataType == 1 ? n : n - 1;
+        if (div <= 0) return 0;
+        double variance = acc / div;
+        return variance > 0 ? Math.Sqrt(variance) : 0;
     }
 
     public double Highest(SeriesRef s, double length)
@@ -325,7 +359,16 @@ public sealed class StrategyContext
         return m;
     }
 
-    public double Summation(SeriesRef s, double length) => Average(s, length) * Len(length);
+    // MultiCharts' Summation adds PriceValue[0..Len-1] newest first. It is not Average * Len
+    // (which divides and multiplies back and can differ in the last bit).
+    public double Summation(SeriesRef s, double length)
+    {
+        int n = Len(length);
+        if (!HasWindow(s, n)) return 0;
+        double sum = 0;
+        for (int k = 0; k < n; k++) sum += Read(s.Slot, s.Stream, s.Shift + k);
+        return sum;
+    }
 
     public double AvgTrueRange(double length)
     {
@@ -341,26 +384,7 @@ public sealed class StrategyContext
     public double BollingerBand(SeriesRef s, double length, double deviations) =>
         Average(s, length) + deviations * StdDev(s, length);
 
-    public double XAverage(SeriesRef s, double length)
-    {
-        int n = Len(length);
-        int end = IndexOf(s.Stream) - s.Shift;
-        if (end < 0) return 0;
-        double alpha = 2.0 / (n + 1.0);
-        // MultiCharts seeds XAverage with the price on the first bar it is calculated, not on the
-        // first data bar: a user-specified MaxBarsBack of 400 starts the recursion at bar 400.
-        // (TE_BHSX: seeding at data bar 0 gives 1668.455, seeding at the first calculated bar gives
-        // 1668.885 and reproduces MC's 1666.85 stop on 2025-11-11.)
-        int first = _firstCalc < 0 ? 0 : s.Stream <= 1 ? _firstCalc : (_firstCalc < _d2At.Count ? Math.Max(0, _d2At[_firstCalc]) : 0);
-        int st = Math.Max(0, Math.Min(end, first - s.Shift));
-        double ema = ReadAbs(s.Slot, s.Stream, st);
-        for (int i = st + 1; i <= end; i++)
-        {
-            double px = ReadAbs(s.Slot, s.Stream, i);
-            ema += alpha * (px - ema);
-        }
-        return ema;
-    }
+    public double XAverage(SeriesRef s, double length) => XAverage((Input)s, length);
 
     public double HighestDerived(SeriesRef s, string op, double rhs, double length) =>
         ExtremeDerived(s, op, rhs, length, true);
@@ -414,16 +438,22 @@ public sealed class StrategyContext
         return (n / 100) % 100;
     }
 
-    public double HighD(double daysAgo) => Daily((int)daysAgo, 'H');
-    public double LowD(double daysAgo) => Daily((int)daysAgo, 'L');
-    public double CloseD(double daysAgo) => Daily((int)daysAgo, 'C');
-    public double OpenD(double daysAgo) => Daily((int)daysAgo, 'O');
+    // MultiCharts' HighD/LowD/CloseD/OpenD call OHLCPeriodsAgo (a 51-slot ring, PeriodsAgo <= 50);
+    // HighD2/LowD2/CloseD2/OpenD2 call OHLCPeriodsAgo2 (301 slots, PeriodsAgo <= 300).
+    public double HighD(double daysAgo) => PeriodValue(1, daysAgo, 50, 'H');
+    public double LowD(double daysAgo) => PeriodValue(1, daysAgo, 50, 'L');
+    public double CloseD(double daysAgo) => PeriodValue(1, daysAgo, 50, 'C');
+    public double OpenD(double daysAgo) => PeriodValue(1, daysAgo, 50, 'O');
+    public double HighD2(double daysAgo) => PeriodValue(1, daysAgo, 300, 'H');
+    public double LowD2(double daysAgo) => PeriodValue(1, daysAgo, 300, 'L');
+    public double CloseD2(double daysAgo) => PeriodValue(1, daysAgo, 300, 'C');
+    public double OpenD2(double daysAgo) => PeriodValue(1, daysAgo, 300, 'O');
 
     public double OHLCPeriodsAgo(double periodType, double periodsAgo, ref double o, ref double h, ref double l, ref double c)
-        => Ohlc(periodType, periodsAgo, ref o, ref h, ref l, ref c);
+        => Ohlc(periodType, periodsAgo, 50, ref o, ref h, ref l, ref c);
 
     public double OHLCPeriodsAgo2(double periodType, double periodsAgo, ref double o, ref double h, ref double l, ref double c)
-        => Ohlc(periodType, periodsAgo, ref o, ref h, ref l, ref c);
+        => Ohlc(periodType, periodsAgo, 300, ref o, ref h, ref l, ref c);
 
     public void SetStopLoss(double amount) => _stopAmt = amount;
     public void SetProfitTarget(double amount)
@@ -494,18 +524,21 @@ public sealed class StrategyContext
                 int saved = _d2At[i];
                 _d2At[i] = events[0] - 1;
                 strategy.OnBar();
+                FlushLibrary();
                 for (int e = 0; e < events.Count; e++)
                 {
                     BeginPass(true);
                     _d2At[i] = events[e];
                     if (Aborted) break;
                     strategy.OnBar();
+                    FlushLibrary();
                 }
                 _d2At[i] = saved;
             }
             else
             {
                 strategy.OnBar();
+                FlushLibrary();
             }
             if (Aborted) break;
             // The script runs at the close and arms SetStopLoss / SetProfitTarget. Those
@@ -842,43 +875,72 @@ public sealed class StrategyContext
         return n < 1 ? 1 : n;
     }
 
-    private double Daily(int ago, char which)
+    // Period OHLC as MultiCharts' OHLCPeriodsAgo computes it. It is a series function, so it runs on
+    // every calculated bar starting with CurrentBar 1: the first period opens on the first calculated
+    // bar (a partial day when that bar is mid-session), reserved MaxBarsBack bars are never seen, and a
+    // period that has not been seen yet reads as -1 (the ring is initialised to -1).
+    private sealed class PeriodTrack
     {
-        if (_i < 0) return 0;
-        var today = Bar.Date;
-        int di = _days.FindIndex(d => d.Date == today);
-        if (di < 0) return 0;
-        if (ago == 0)
+        public readonly List<(double O, double H, double L, double C)> P = [];
+        public int Last = -1;
+    }
+    private readonly PeriodTrack?[] _periods = new PeriodTrack?[5];
+
+    private PeriodTrack StepPeriods(int type)
+    {
+        var tr = _periods[type] ??= new PeriodTrack();
+        if (_i < 0) return tr;
+        int first = _firstCalc < 0 ? _i : _firstCalc;
+        for (int j = Math.Max(tr.Last + 1, first); j <= _i; j++)
         {
-            double hh = double.NegativeInfinity, ll = double.PositiveInfinity, oo = 0, cc = Close;
-            bool any = false;
-            for (int k = _days[di].Start; k <= _i && k <= _days[di].End; k++)
+            var b = _d1[j];
+            bool open = j == first || NewPeriod(type, b.Date, _d1[j - 1].Date);
+            if (open) tr.P.Add((b.Open, b.High, b.Low, b.Close));
+            else
             {
-                var b = _d1[k];
-                if (!any) { oo = b.Open; any = true; }
-                hh = Math.Max(hh, b.High);
-                ll = Math.Min(ll, b.Low);
-                cc = b.Close;
+                var x = tr.P[^1];
+                tr.P[^1] = (x.O, b.High > x.H ? b.High : x.H, b.Low < x.L ? b.Low : x.L, b.Close);
             }
-            if (!any) return 0;
-            return which switch { 'H' => hh, 'L' => ll, 'O' => oo, _ => cc };
+            tr.Last = j;
         }
-        int tgt = di - ago;
-        if (tgt < 0 || tgt >= _days.Count) return 0;
-        var day = _days[tgt];
-        return which switch { 'H' => day.H, 'L' => day.L, 'O' => day.O, _ => day.C };
+        return tr;
     }
 
-    private double Ohlc(double periodType, double periodsAgo, ref double o, ref double h, ref double l, ref double c)
+    private static bool NewPeriod(int type, DateTime now, DateTime prev) => type switch
+    {
+        1 => now != prev,
+        2 => (int)now.DayOfWeek < (int)prev.DayOfWeek,
+        3 => now.Month != prev.Month,
+        4 => now.Year != prev.Year,
+        _ => false
+    };
+
+    private double PeriodValue(int type, double periodsAgo, int cap, char which)
+    {
+        double o = 0, h = 0, l = 0, c = 0;
+        Ohlc(type, periodsAgo, cap, ref o, ref h, ref l, ref c);
+        return which switch { 'H' => h, 'L' => l, 'O' => o, _ => c };
+    }
+
+    private double Ohlc(double periodType, double periodsAgo, int cap, ref double o, ref double h, ref double l, ref double c)
     {
         int kind = (int)periodType;
-        if (kind != 1)
-            throw new NotSupportedException($"PL0201 OHLCPeriodsAgo period type {periodType} is not implemented (1 = daily).");
-        o = OpenD(periodsAgo);
-        h = HighD(periodsAgo);
-        l = LowD(periodsAgo);
-        c = CloseD(periodsAgo);
-        return h == 0 && l == 0 ? 0 : 1;
+        if (kind is < 1 or > 4)
+            throw new NotSupportedException($"PL0201 OHLCPeriodsAgo period type {periodType} is not implemented (1 = day, 2 = week, 3 = month, 4 = year; 0 = session needs session data).");
+        if (periodsAgo > cap)
+        {
+            o = h = l = c = -1;
+            return -1;
+        }
+        var tr = StepPeriods(kind);
+        int k = tr.P.Count - 1 - (int)periodsAgo;
+        if (tr.P.Count == 0 || k < 0 || k >= tr.P.Count)
+        {
+            o = h = l = c = -1;
+            return 1;
+        }
+        (o, h, l, c) = tr.P[k];
+        return 1;
     }
 
     private List<int> Data2Events(int i)
@@ -1018,7 +1080,10 @@ public abstract class StrategyBase : IStrategy
     protected double BarsSinceEntry() => Ctx.BarsSinceEntry();
     protected double BarsSinceExit(double n) => Ctx.BarsSinceExit(n);
     protected double ExitDate(double n) => Ctx.ExitDate(n);
-    protected double LastTradingDate(double monthsAgo) => Ctx.LastTradingDate(monthsAgo);
+    protected double LastTradingDate(double daysAgo) => Ctx.LastTradingDate(daysAgo);
+    protected double LD(double daysAgo) => Ctx.LastTradingDate(daysAgo);
+    protected double CloseD2(double daysAgo) => Ctx.CloseD2(daysAgo);
+    protected double LTD(double daysAgo) => Ctx.LastTradingDate(daysAgo);
     protected double TotalTrades => Ctx.TotalTrades;
     protected double CurrentContracts => Ctx.CurrentContracts;
     protected double BigPointValue => Ctx.BigPointValue;
@@ -1041,6 +1106,9 @@ public abstract class StrategyBase : IStrategy
     protected double LowD(double n) => Ctx.LowD(n);
     protected double CloseD(double n) => Ctx.CloseD(n);
     protected double OpenD(double n) => Ctx.OpenD(n);
+    protected double HighD2(double n) => Ctx.HighD2(n);
+    protected double LowD2(double n) => Ctx.LowD2(n);
+    protected double OpenD2(double n) => Ctx.OpenD2(n);
     protected double OHLCPeriodsAgo(double t, double n, ref double o, ref double h, ref double l, ref double c) => Ctx.OHLCPeriodsAgo(t, n, ref o, ref h, ref l, ref c);
     protected double OHLCPeriodsAgo2(double t, double n, ref double o, ref double h, ref double l, ref double c) => Ctx.OHLCPeriodsAgo2(t, n, ref o, ref h, ref l, ref c);
     protected double ExitsToday(double d) => Ctx.ExitsToday(d);
@@ -1053,6 +1121,8 @@ public abstract class StrategyBase : IStrategy
     protected double Undefined(string name) { return Ctx.Undefined(name); }
     protected bool CrossAbove(double now, double prev, double levelNow, double levelPrev) => now > levelNow && prev <= levelPrev;
     protected bool CrossBelow(double now, double prev, double levelNow, double levelPrev) => now < levelNow && prev >= levelPrev;
+    protected static bool CrossAboveS(PL2CS.Runtime.Lib.ISeries a, PL2CS.Runtime.Lib.ISeries b) => a[0] > b[0] && a[1] <= b[1];
+    protected static bool CrossBelowS(PL2CS.Runtime.Lib.ISeries a, PL2CS.Runtime.Lib.ISeries b) => a[0] < b[0] && a[1] >= b[1];
 }
 
 public static class BacktestEngine
