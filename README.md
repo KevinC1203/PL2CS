@@ -42,12 +42,14 @@ var result = compiled.Run(
 ## MultiCharts behavior the engine reproduces
 
 - `double` prices and P&L. Tick rounding: buy stops and sell limits round up to `TickSize`; sell stops and buy limits round down, except a value within 0.006 of the next tick snaps up (`23254.995 → 23255`, `23332.98 → 23332`, `21619.989 → 21619`).
-- `CurrentBar` starts at 1 on the first bar after `MaxBarsBack`. Reserved bars are not calculated. `MaxBarsBack` is the larger of the detected constant lookback and `Instrument.MinBarsBack` (MultiCharts' signal default is 50), tracked per data stream.
-- `SetStopLoss` / `SetProfitTarget` arm a protective order for the **next bar only**, and only if that bar's script called them. `setstopposition` is the default (dollars for the whole position); `setstopcontract` is per contract. `setexitonclose` flattens on the last bar of the day.
+- `CurrentBar` starts at 1 on the first bar after `MaxBarsBack`. Reserved bars are not calculated. Without a user value, `MaxBarsBack` is the larger of the detected constant lookback and `Instrument.MinBarsBack` (MultiCharts' signal default is 50). `Instrument.SpecifiedMaxBarsBack` replaces that: the same number is reserved on every data series, and calculation waits until each series has that many bars.
+- `SetStopLoss` is live for the rest of the entry bar (the path after the fill) and, if it does not fill there, for the next bar. After that stop exits, an entry stop that was already working can still fill later on the same path and the stop rearms from the new price. `SetProfitTarget` is a next-bar order: its amount is marked at the close. `setstopposition` is the default (dollars for the whole position); `setstopcontract` is per contract. `setexitonclose` flattens on the last bar of the day.
+- `Month(Date)` is the integer month inside EasyLanguage `YYYMMDD`. Floating-point `date/100` leaves the day behind (July 8 becomes 7.08), so `month(date) <> 7` would never be false.
 - `PositionProfit(1)` is the last **closed** trade, not the open profit. `EntryPrice(0)` is the open entry; `EntryPrice(n)` is the nth last closed entry.
-- `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range (this is what the  stop distances match). `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` is seeded with the first price.
+- `AvgTrueRange` and the ATR inside `KeltnerChannel` are a simple average of true range (this is what the  stop distances match). `BollingerBand` is `Average + deviations * population StdDev`. `XAverage` seeds with the price on the first calculated bar (after `MaxBarsBack`), then `Factor * Price + (1 - Factor) * XAvg` with `Factor = 2 / (Length + 1)`.
 - `CommissionPerFill` is deducted on each fill. Batch 2 charges 625 per fill, so a one-contract round turn costs 1,250.
-- `HighD` / `LowD` / `CloseD` / `OHLCPeriodsAgo2(1, …)` split bars on the calendar date, so a night session that crosses midnight is two days. Missing days return 0, which is why `LL = min(LL, LowD(n))` can collapse until 18 days exist.
+- `HighD` / `LowD` / `CloseD` / `OpenD` (`OHLCPeriodsAgo`, 50 days) and `HighD2` … `CloseD2` (`OHLCPeriodsAgo2`, 300 days) split bars on the calendar date, so a night session that crosses midnight is two days. As in MultiCharts, days are tracked from CurrentBar 1 (the first calculated bar): bars reserved by MaxBarsBack are never seen, the first day can be partial, and a day not seen yet (or past the cap) returns -1. `LL = min(LL, LowD(n))` therefore reads -1 until n days have been calculated.
+- Ported MultiCharts library functions (RSI, MACD, Stochastic family, ADX/DMI, ParabolicSAR, TRIX, ...) run as series functions: they advance on every calculated bar even when called inside an `if`. See `docs/architecture.md` and `tools/golden/golden_export.el` for bar-by-bar comparison with MultiCharts.
 - Intrabar path when only OHLC is known: open closer to the high walks Open→High→Low→Close; otherwise Open→Low→High→Close, including an exact midpoint. Stops fill at the stop unless the open has gapped through, in which case the fill is the open.
 - `this bar on close` fills at the close after the script, before the next bar's market orders. A market entry at the open and a close exit on the same bar are one round trip.
 - Default `MaxEntriesPerDirection` is 1.
@@ -57,14 +59,14 @@ var result = compiled.Run(
 
 `pl2cs verify` reads  MultiCharts export (strategies, bar text, and the trade-list workbooks). The large CSV/xlsx files are not in git. Point `` at the unzipped folder.
 
-| Strategy | Result |
-| --- | --- |
-| `` (14-minute day session) | **35 / 35** fills, net **** |
-| `` (5-minute day session) | **22 / 22** fills, net **** |
-| `` (14-minute full session + 56-minute Data2) | Open trade **#61** matches (Buy 2026-10-12 09:20 @  × 2). Closed trades do not: **0/60** in order, 72 closed, net **** vs ****. Waiting for 251 Data2 bars was checked and discarded; `Average(..., 240)` reserves 240 bars, and that gate does not reproduce the 2026-01-09 13:46 short. |
-| `` (60-minute TX, 625/fill) | **1/36** fill-by-fill. 36 closed, net **385,800** vs **404,400**. The matched round turn is L2 2025-11-28 10:45 @ 27666 → S5 2025-12-01 @ 27501. |
-| `os` (14-minute TX, 625/fill) | **2/17** fill-by-fill. 17 closed, net **179,750** vs **−18,250**. |
-| `` (15-minute TE, point value 4,000, tick 0.05, 625/fill) | **0/33** in order. 33 closed, net **2,042,950** vs **2,179,750**. |
-| `` (5-minute TX) | Not run. Missing `_KVfEntryH_`, `_KVfEntryL_`, `_KVfTradedate_`, `_KVfRevStrategyProcess_`, `_KVfFindclosedate_`. |
+| Strategy | Fills vs MC | Closed trades | Net profit |
+| --- | --- | --- | --- |
+| `` (14-minute day) | **35 / 35** | 35 / 35 | **** exact |
+| `` (5-minute day) | **22 / 22** | 22 / 22 | **** exact |
+| `os` (14-minute TX, 625/fill) | **17 / 17** | 17 / 17 | **−18,250** exact |
+| `` (60-minute TX, 625/fill, MaxBarsBack 50) | **1 / 36** | 39 / 36 | **274,450** vs **404,400**. 50 matches the previous floor |
+| `` (15-minute TE, MaxBarsBack 400) | **33 / 33** | 33 / 33 | **2,179,750** exact. Verified locally |
+| `` (14-minute + 56-minute Data2, MaxBarsBack 300) | not re-run | — | 300 bars are reserved on both series. The 300th 56-minute bar is after 2026-01-09, so the published first short is not that bar. Prior 240-bar Data2 gate was 0/60, 72 closed, net  |
+| `` | not run | 87 in the workbook | **−433,350** in the workbook. Missing `_KVf*` sources |
 
 Details and the other fill rules are in [docs/architecture.md](docs/architecture.md).

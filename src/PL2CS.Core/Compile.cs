@@ -12,6 +12,9 @@ public sealed class VarSymbol
     public bool IntrabarPersist { get; init; }
     public bool IsInput { get; init; }
     public string? InputType { get; init; }
+    /// <summary>Array upper bounds (empty = dynamic); null for a plain variable.</summary>
+    public IReadOnlyList<Expr>? Dims { get; init; }
+    public bool IsArray => Dims != null;
 }
 
 public sealed class UserFunction
@@ -51,13 +54,16 @@ public static class PowerLanguageCompiler
             var ld = new DiagnosticBag();
             var lp = new Parser(new Lexer(lib, ld).Lex(), ld).ParseProgram();
             foreach (var d in ld.Items) diag.Error(d.Code, d.Message, d.Position);
-            if (TryAsFunction(lp, out var fn) && seen.Add(fn.Name))
+            // A MultiCharts library name always resolves to the built-in library, so a project
+            // .el file with the same name is not used (it would be a legacy duplicate).
+            if (TryAsFunction(lp, out var fn) && !LibraryManifest.Contains(fn.Name) && seen.Add(fn.Name))
                 functions.Add(fn);
         }
 
         var symbols = new Dictionary<string, VarSymbol>(StringComparer.OrdinalIgnoreCase);
         int mbb1 = 0, mbb2 = 0;
         CollectVars(program, symbols, diag);
+        _arrays = symbols.Values.Where(v => v.IsArray).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         WalkLookback(program, ref mbb1, ref mbb2);
         CheckCalls(program, symbols, functions, diag);
 
@@ -66,7 +72,7 @@ public static class PowerLanguageCompiler
         string? ir = null;
         if (!diag.HasErrors)
         {
-            csharp = new CSharpGenerator().Generate(program, functions, symbols, className, mbb1, mbb2);
+            csharp = new CSharpGenerator { PreferGenerated = options.PreferGeneratedLibrary }.Generate(program, functions, symbols, className, mbb1, mbb2);
             if (options.EmitIr) ir = IrWriter.Write(program);
         }
         return new Compilation
@@ -97,6 +103,10 @@ public static class PowerLanguageCompiler
                 {
                     if (!symbols.ContainsKey(v.Name))
                     {
+                        if (v.Init is NameExpr series && IsBarSeries(series.Name))
+                            diag.Warn("PL0110",
+                                $"'{v.Name}({series.Name})' initializes from a bar series. MultiCharts' initial value for a series initializer is unverified, so the variable starts at 0.",
+                                v.Span.Start);
                         symbols[v.Name] = new VarSymbol
                         {
                             Name = v.Name,
@@ -104,7 +114,8 @@ public static class PowerLanguageCompiler
                             Init = Const(v.Init),
                             IntrabarPersist = v.IntrabarPersist,
                             IsInput = input,
-                            InputType = v.TypeName
+                            InputType = v.TypeName,
+                            Dims = v.Dims
                         };
                     }
                 }
@@ -165,10 +176,38 @@ public static class PowerLanguageCompiler
         {
             case CallExpr c when c.Target is NameExpr n:
                 foreach (var a in c.Args) CheckExpr(a, symbols, fns, diag);
-                if (!Builtins.Names.Contains(n.Name) && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
+                if (CSharpGenerator.IsLibraryRoute(n.Name) && LibraryManifest.TryGet(n.Name, out var le))
+                {
+                    if (c.Args.Count != le.Inputs.Length)
+                        diag.Error("PL0204",
+                            $"'{le.Name}' takes {le.Inputs.Length} argument(s), not {c.Args.Count}.",
+                            n.Span.Start);
+                    else
+                        for (int i = 0; i < le.Inputs.Length; i++)
+                            if (le.Inputs[i] == 'R' && c.Args[i] is not NameExpr && c.Args[i] is not IndexExpr { Target: NameExpr })
+                                diag.Error("PL0205",
+                                    $"Argument {i + 1} of '{le.Name}' is a numericref output and must be a variable.",
+                                    n.Span.Start);
+                }
+                else if (!Builtins.Names.Contains(n.Name) && !LibraryManifest.Contains(n.Name)
+                    && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
                     diag.Error("PL0200",
                         $"Unsupported function '{n.Name}'. PL2CS reports this error instead of returning 0.",
                         n.Span.Start);
+                else if (!Builtins.Core.Contains(n.Name) && Builtins.Sigs.TryGetValue(n.Name, out var sig)
+                    && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (c.Args.Count != sig.Kinds.Length)
+                        diag.Error("PL0204",
+                            $"'{n.Name}' takes {sig.Kinds.Length} argument(s), not {c.Args.Count}.",
+                            n.Span.Start);
+                    else
+                        for (int i = 0; i < sig.Kinds.Length; i++)
+                            if (sig.Kinds[i] == 'R' && c.Args[i] is not NameExpr)
+                                diag.Error("PL0205",
+                                    $"Argument {i + 1} of '{n.Name}' is a numericref output and must be a variable.",
+                                    n.Span.Start);
+                }
                 break;
             case BinaryExpr b:
                 CheckExpr(b.Left, symbols, fns, diag);
@@ -184,6 +223,7 @@ public static class PowerLanguageCompiler
             case NameExpr n:
                 if (!symbols.ContainsKey(n.Name) && !IsKnownName(n.Name) && !Builtins.IsValueName(n.Name)
                     && !Builtins.Names.Contains(n.Name)
+                    && !(LibraryManifest.TryGet(n.Name, out var le0) && le0.Inputs.Length == 0)
                     && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
                     diag.Error("PL0300",
                         $"'{n.Name}' is not declared. PL2CS does not treat a missing function as 0.",
@@ -194,6 +234,8 @@ public static class PowerLanguageCompiler
                 foreach (var a in c2.Args) CheckExpr(a, symbols, fns, diag); break;
         }
     }
+
+    [ThreadStatic] private static HashSet<string>? _arrays;
 
     private static void WalkLookback(ProgramSyntax p, ref int d1, ref int d2)
     {
@@ -222,6 +264,45 @@ public static class PowerLanguageCompiler
     {
         switch (e)
         {
+            case CallExpr c when c.Target is NameExpr n && Builtins.Sigs.TryGetValue(n.Name, out var sig) && !Builtins.Core.Contains(n.Name):
+            {
+                int st = 1, sh = 0;
+                int sIdx = sig.Kinds.IndexOf('S');
+                if (sIdx >= 0 && sIdx < c.Args.Count) DescribeSeries(c.Args[sIdx], ref st, ref sh);
+                int need = sig.Extra + sh;
+                bool known = true;
+                foreach (var li in sig.LengthArgs)
+                {
+                    if (li < c.Args.Count && c.Args[li] is NumberExpr ln) need += (int)ln.Value;
+                    else known = false;
+                }
+                if (known && (sig.LengthArgs.Length > 0 || sig.Extra > 0))
+                {
+                    if (st <= 1) d1 = Math.Max(d1, need);
+                    else d2 = Math.Max(d2, need);
+                }
+                foreach (var a in c.Args) WalkExpr(a, ref d1, ref d2);
+                break;
+            }
+            case CallExpr c when c.Target is NameExpr n && CSharpGenerator.IsLibraryRoute(n.Name) && LibraryManifest.TryGet(n.Name, out var le):
+            {
+                // MultiCharts detects MaxBarsBack at run time. For a library call the largest
+                // literal length argument (plus the series shift) is used as the lookback.
+                int st = 1, sh = 0, need = 0;
+                for (int i = 0; i < Math.Min(le.Inputs.Length, c.Args.Count); i++)
+                {
+                    if (le.Inputs[i] == 'S') DescribeSeries(c.Args[i], ref st, ref sh);
+                    if (le.Inputs[i] == 'N' && c.Args[i] is NumberExpr lit && lit.Value >= 1 && lit.Value <= 5000 && lit.Value == Math.Floor(lit.Value))
+                        need = Math.Max(need, (int)lit.Value);
+                }
+                if (need > 0)
+                {
+                    if (st <= 1) d1 = Math.Max(d1, need + sh);
+                    else d2 = Math.Max(d2, need + sh);
+                }
+                foreach (var a in c.Args) WalkExpr(a, ref d1, ref d2);
+                break;
+            }
             case CallExpr c when c.Target is NameExpr n:
                 int lenArg = Builtins.LengthArg(n.Name);
                 int seriesArg = Builtins.SeriesArg(n.Name);
@@ -236,6 +317,10 @@ public static class PowerLanguageCompiler
                     else d2 = Math.Max(d2, need);
                 }
                 foreach (var a in c.Args) WalkExpr(a, ref d1, ref d2);
+                break;
+            case IndexExpr { Target: NameExpr an } ax when _arrays != null && _arrays.Contains(an.Name):
+                WalkExpr(ax.Index, ref d1, ref d2);
+                if (ax.More != null) foreach (var m in ax.More) WalkExpr(m, ref d1, ref d2);
                 break;
             case IndexExpr ix:
                 if (ix.Index is NumberExpr nn)
@@ -317,6 +402,10 @@ public static class PowerLanguageCompiler
         return false;
     }
 
+    private static bool IsBarSeries(string name) => name.ToLowerInvariant() is
+        "c" or "close" or "o" or "open" or "h" or "high" or "l" or "low"
+        or "v" or "volume" or "d" or "date" or "t" or "time";
+
     private static bool IsKnownName(string name)
     {
         return name.ToLowerInvariant() is "c" or "close" or "o" or "open" or "h" or "high" or "l" or "low"
@@ -354,22 +443,19 @@ public sealed class CompileOptions
     public string? ClassName { get; init; }
     public bool EmitIr { get; init; }
     public List<string> LibrarySources { get; init; } = [];
+    /// <summary>
+    /// Route every library name to its generated class, including names that normally use a
+    /// Phase-1 port. Used by the equivalence tests that compare the two implementations.
+    /// </summary>
+    public bool PreferGeneratedLibrary { get; init; }
 }
 
 public static class StandardLibrary
 {
-    public const string CloseD2 = """
-        inputs: PeriodsAgo( numericsimple );
-        variables: var0( 0 ), var1( 0 ), var2( 0 ), var3( 0 );
-        Value1 = OHLCPeriodsAgo2( 1, PeriodsAgo, var0, var1, var2, var3 );
-        CloseD2 = var3 ;
-        """;
-
     public static IEnumerable<string> Sources
     {
         get
         {
-            yield return CloseD2;
             var asm = typeof(StandardLibrary).Assembly;
             foreach (var res in asm.GetManifestResourceNames())
             {
@@ -378,8 +464,7 @@ public static class StandardLibrary
                 if (s == null) continue;
                 using var r = new StreamReader(s);
                 var text = r.ReadToEnd();
-                if (!text.Contains("CloseD2", StringComparison.OrdinalIgnoreCase))
-                    yield return text;
+                yield return text;
             }
         }
     }

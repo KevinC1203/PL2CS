@@ -25,7 +25,12 @@ public class LanguageTests
     public void Parser_reads_numericref_function_and_intrabarpersist()
     {
         var diag = new DiagnosticBag();
-        var program = new Parser(new Lexer(StandardLibrary.CloseD2, diag).Lex(), diag).ParseProgram();
+        const string src = """
+            inputs: Back( numericsimple );
+            variables: o1( 0 ), h1( 0 ), l1( 0 ), c1( 0 );
+            Value1 = OHLCPeriodsAgo2( 1, Back, o1, h1, l1, c1 );
+            """;
+        var program = new Parser(new Lexer(src, diag).Lex(), diag).ParseProgram();
         Assert.False(diag.HasErrors);
         Assert.Contains(program.Body, s => s is VarDeclStmt);
         var call = program.Body.OfType<AssignStmt>().Select(a => a.Value).OfType<CallExpr>().First();
@@ -85,6 +90,41 @@ public class LanguageTests
         Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
         Assert.Contains("HighestDerived", compiled.CSharp);
         Assert.Contains("OrderPriceKind.Market", compiled.CSharp);
+    }
+
+    [Fact]
+    public void Series_initializer_is_parsed_and_stays_zero_with_a_warning()
+    {
+        const string src = """
+            vars: c1(c), op(o), H1(high), K(C);
+            inputs: price(numericseries), length(3);
+            """;
+        var diag = new DiagnosticBag();
+        var program = new Parser(new Lexer(src, diag).Lex(), diag).ParseProgram();
+        var vars = Assert.IsType<VarDeclStmt>(program.Body[0]);
+        Assert.All(vars.Decls, d =>
+        {
+            Assert.Null(d.TypeName);
+            Assert.IsType<NameExpr>(d.Init);
+        });
+        Assert.Equal("c", ((NameExpr)vars.Decls[0].Init!).Name);
+        Assert.Equal("o", ((NameExpr)vars.Decls[1].Init!).Name);
+        Assert.Equal("high", ((NameExpr)vars.Decls[2].Init!).Name);
+
+        var inputs = Assert.IsType<VarDeclStmt>(program.Body[1]);
+        Assert.Equal("numericseries", inputs.Decls[0].TypeName);
+        Assert.Null(inputs.Decls[0].Init);
+        Assert.Equal(3, Assert.IsType<NumberExpr>(inputs.Decls[1].Init!).Value);
+
+        var compiled = PowerLanguageCompiler.Compile(src);
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Equal("C", ((NameExpr)vars.Decls[3].Init!).Name);
+        Assert.Equal(4, compiled.Diagnostics.Count(d => d.Code == "PL0110" && d.Severity == DiagnosticSeverity.Warning));
+        Assert.Contains("unverified", compiled.Diagnostics[0].Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Define(\"c1\", 0,", compiled.CSharp);
+        Assert.Contains("Define(\"op\", 0,", compiled.CSharp);
+        Assert.DoesNotContain("Define(\"length\", 0,", compiled.CSharp);
+        Assert.Contains("Define(\"length\", 3,", compiled.CSharp);
     }
 
     [Fact]
