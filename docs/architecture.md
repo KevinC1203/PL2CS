@@ -17,7 +17,7 @@ Algo_Trader should take `IStrategy` and `IPowerLanguageCompiler` from `PL2CS.Run
 1. **Lexer** (`PL2CS.Core.Lexer`). PowerLanguage is case-insensitive. `//` and `{…}` comments are trivia. `<>`, `<=`, `>=` are single tokens. `buy` / `sellshort` / `buytocover`, `cross` / `crosses`, `above` / `over` / `below` / `under`, and `of` are keywords.
 2. **Parser.** Recursive descent. `=` is assignment at the start of a statement and equality inside an expression. `[...]` attributes are skipped. Orders accept a signal, a quantity, `next bar at <price> stop|limit` (the `at` is optional), `next bar of open` as a market order, and `this bar on close`. `highest(high - 2, length)` is a derived extreme, not a series name.
 3. **Analyzer.** Declared variables, implicit `Value1`–`Value99` and `Condition1`–`Condition99`, and unknown calls. An unknown function is diagnostic `PL0200`. A bare name that is not a variable, price, or built-in is `PL0300`. Codegen does not run when any error is present, so nothing falls through as zero.
-4. **Generator.** One sealed class in `PL2CS.Generated` deriving from `StrategyBase`. Library functions such as `lib/` become private methods. `OHLCPeriodsAgo2` passes `numericref` arguments with `ref`. `--ir` writes a JSON dump of the AST for inspection.
+4. **Generator.** One sealed class in `PL2CS.Generated` deriving from `StrategyBase`. Project `.el` functions become private methods, except names of the MultiCharts library, which always use the built-in library (see `docs/library.md`). `OHLCPeriodsAgo2` passes `numericref` arguments with `ref`. `--ir` writes a JSON dump of the AST for inspection.
 5. **Roslyn host** (`RoslynPowerLanguageCompiler`) emits the class in memory and returns a factory `(StrategyContext) → StrategyBase`.
 
 `MaxBarsBack` is the maximum constant length argument of `Average`, `StdDev`, `Highest`, `Lowest`, `KeltnerChannel`, `BollingerBand`, `XAverage`, `Summation`, plus any constant bars-ago on that series. The same walk is done per `of dataN` stream. A signal's strategy property "Maximum number of bars study will reference" defaults to 50 in MultiCharts; `Instrument.MinBarsBack` applies that floor. The detected lookback wins when it is larger. `Instrument.SpecifiedMaxBarsBack` is the user-specified value of that same property. When it is set it replaces both the detected lookback and the floor, and MultiCharts reserves that many bars on every data series before calculation starts.
@@ -68,7 +68,7 @@ The 0.006 snap is the smallest bias that lifts the  2024-12-30 sell stop (`23254
 
 ### Daily series
 
-`HighD`, `LowD`, `CloseD`, `OpenD`, and `OHLCPeriodsAgo` / `OHLCPeriodsAgo2` with period type `1` build days from the calendar date of each bar. A bar at 23:50 and a bar at 00:10 the next morning are different days, including when they belong to one exchange night session. `n = 0` is the day so far. `n > 0` is a completed earlier day that actually contains bars. A request past the first day returns 0.
+`HighD`, `LowD`, `CloseD`, `OpenD`, and `OHLCPeriodsAgo` / `OHLCPeriodsAgo2` with period type `1` build days from the calendar date of each bar. A bar at 23:50 and a bar at 00:10 the next morning are different days, including when they belong to one exchange night session. `n = 0` is the day so far. `n > 0` is a completed earlier day that actually contains bars. Like MultiCharts' `OHLCPeriodsAgo`, days are accumulated from CurrentBar 1, so bars reserved by MaxBarsBack are never seen and the first day can be partial. A day not seen yet returns -1 (the function returns 1), and a request beyond the cap (50 for `OHLCPeriodsAgo`/`HighD`, 300 for `OHLCPeriodsAgo2`/`HighD2`) returns -1 for every output (the function returns -1). Period types other than 1–4 are compile-time-safe but throw `PL0201` at run time.
 
 `CloseD2` is not a built-in name. The compiler links `lib/`:
 
@@ -127,3 +127,21 @@ Missing from the KV study, reported instead of being compiled as 0:
 - `_KVfFindclosedate_(date)` — the one workbook row with "End of Day Exit" depends on this
 
 `tl_new` / `tl_setcolor` are inside a block comment and are not required to run the orders.
+
+
+## Ported MultiCharts functions (Phase 1)
+
+`Builtins.Sigs` (Core) lists every ported function with its argument kinds (`S` series, `N` simple, `R` numericref), the arguments that are lengths, and any extra lookback; the compiler uses it for arity (`PL0204`), output-variable checks (`PL0205`) and MaxBarsBack detection. Runtime implementations live in `src/PL2CS.Runtime/Functions.cs` and are written from the documented semantics of the MultiCharts library, not copied from it.
+
+Execution model, matching MultiCharts series functions:
+
+- A stateful function (XAverage, RSI, SmoothedAverage, AverageFC, Cum, OBV, StochasticExp, DirMovement/ADX, ParabolicSAR, TRIX, ...) is keyed by its call site and arguments. Its CurrentBar 1 is the study's first calculated bar; on each call it catches up over any bars it was not called on, so a call inside an `if` returns the same value as an unconditional call. Its own history before CurrentBar 1 reads 0.
+- A series argument may be a price, a strategy variable (`Average(myVar, 5)`, history from the variable's committed values) or an expression (`Average(C - O, 5)`, recorded per calculated bar; bars before the first record repeat the first value).
+- A pure price function passed as a series argument to another function (for example `FastDCustomOrig` inside `SlowDCustomOrig`) is evaluated on its own past bars, including bars before CurrentBar 1.
+
+`tools/golden/golden_export.el` is a MultiCharts indicator that prints every ported function per bar; `pl2cs golden` runs the same probe (minus its print blocks) and compares it with that CSV. The unit tests run the same probe against an independent array-based restatement (`tests/PL2CS.Tests/McReference.cs`).
+
+## MultiCharts function library
+
+All 522 functions exported from MultiCharts are built in; see `docs/library.md` for routing, the
+series-function engine, backtest defaults and how to regenerate `src/PL2CS.Runtime/Lib/Generated`.

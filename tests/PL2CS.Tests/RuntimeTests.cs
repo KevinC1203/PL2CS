@@ -335,8 +335,11 @@ public class RuntimeTests
             """;
         var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "CloseD2Demo" });
         Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        // The detected MaxBarsBack is 1, so the leading bar is reserved and never seen by the
+        // period tracker (as in MultiCharts); Jan 2 is the first calculated day.
         var bars = new[]
         {
+            new Bar(new DateTime(2023, 12, 29, 10, 0, 0), 10, 12, 9, 99, 1),
             new Bar(new DateTime(2024, 1, 2, 10, 0, 0), 10, 12, 9, 11, 1),
             new Bar(new DateTime(2024, 1, 3, 10, 0, 0), 11, 14, 10, 13, 1),
             new Bar(new DateTime(2024, 1, 3, 10, 5, 0), 13, 15, 12, 14, 1),

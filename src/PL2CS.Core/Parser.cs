@@ -71,6 +71,18 @@ public sealed class Parser
             var nameTok = Advance();
             Expr? init = null;
             string? typeName = null;
+            List<Expr>? dims = null;
+            if (kw.Kind == TokKind.Arrays && Check(TokKind.LBracket))
+            {
+                Advance();
+                dims = [];
+                while (!Check(TokKind.RBracket) && !Check(TokKind.Eof))
+                {
+                    dims.Add(ParseExpr());
+                    if (Check(TokKind.Comma)) Advance(); else break;
+                }
+                Expect(TokKind.RBracket, "']' after array bounds");
+            }
             if (Check(TokKind.LParen))
             {
                 Advance();
@@ -81,7 +93,7 @@ public sealed class Parser
                     init = ParseExpr();
                 Expect(TokKind.RParen, "')' after a declaration initializer");
             }
-            decls.Add(new VarDeclarator(nameTok.Text, init, typeName, intra, Span1(nameTok)));
+            decls.Add(new VarDeclarator(nameTok.Text, init, typeName, intra, Span1(nameTok)) { Dims = dims });
             if (Check(TokKind.Comma)) { Advance(); continue; }
             break;
         } while (!Check(TokKind.Eof) && !Check(TokKind.Semi));
@@ -361,8 +373,14 @@ public sealed class Parser
             {
                 Advance();
                 var idx = ParseExpr();
+                List<Expr>? more = null;
+                while (Check(TokKind.Comma))
+                {
+                    Advance();
+                    (more ??= []).Add(ParseExpr());
+                }
                 Expect(TokKind.RBracket, "']'");
-                e = new IndexExpr(e, idx, new SourceSpan(e.Span.Start, Peek.Pos));
+                e = new IndexExpr(e, idx, new SourceSpan(e.Span.Start, Peek.Pos)) { More = more };
                 continue;
             }
             if (Check(TokKind.Of))

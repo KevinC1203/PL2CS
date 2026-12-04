@@ -25,7 +25,12 @@ public class LanguageTests
     public void Parser_reads_numericref_function_and_intrabarpersist()
     {
         var diag = new DiagnosticBag();
-        var program = new Parser(new Lexer(StandardLibrary.CloseD2, diag).Lex(), diag).ParseProgram();
+        const string src = """
+            inputs: Back( numericsimple );
+            variables: o1( 0 ), h1( 0 ), l1( 0 ), c1( 0 );
+            Value1 = OHLCPeriodsAgo2( 1, Back, o1, h1, l1, c1 );
+            """;
+        var program = new Parser(new Lexer(src, diag).Lex(), diag).ParseProgram();
         Assert.False(diag.HasErrors);
         Assert.Contains(program.Body, s => s is VarDeclStmt);
         var call = program.Body.OfType<AssignStmt>().Select(a => a.Value).OfType<CallExpr>().First();

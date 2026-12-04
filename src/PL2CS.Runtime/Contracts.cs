@@ -28,6 +28,8 @@ public sealed class CompileRequest
     public string? ClassName { get; init; }
     public bool EmitIr { get; init; }
     public List<string> LibrarySources { get; init; } = [];
+    /// <summary>See <see cref="CompileOptions.PreferGeneratedLibrary"/>.</summary>
+    public bool PreferGeneratedLibrary { get; init; }
 }
 
 public sealed class CompiledStrategy
@@ -54,7 +56,8 @@ public sealed class RoslynPowerLanguageCompiler : IPowerLanguageCompiler
         {
             ClassName = request.ClassName,
             EmitIr = request.EmitIr,
-            LibrarySources = request.LibrarySources
+            LibrarySources = request.LibrarySources,
+            PreferGeneratedLibrary = request.PreferGeneratedLibrary
         });
         Func<StrategyContext, StrategyBase> factory = _ =>
             throw new InvalidOperationException("Compilation failed.");

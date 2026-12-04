@@ -6,6 +6,7 @@ if (args.Length == 0)
         pl2cs transpile <file.el> -o <out.cs> [--ir <out.json>] [--name Class]
         pl2cs backtest <file.el> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 200] [--maxbarsback N] [--trades out.csv]
         pl2cs verify --samples <mc-samples-dir>
+        pl2cs golden <golden_export.el> --data <bars.txt> --mc <golden.csv> --maxbarsback N [--data2 <bars.txt>]
         """);
     return 1;
 }
@@ -18,6 +19,7 @@ try
         "transpile" => Transpile(args),
         "backtest" => Backtest(args),
         "verify" => Verify(args),
+        "golden" => Golden(args),
         _ => Fail($"Unknown command '{cmd}'.")
     };
 }
@@ -25,6 +27,24 @@ catch (Exception ex)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;
+}
+
+static int Golden(string[] args)
+{
+    var file = Need(args, 1);
+    var data = Opt(args, "--data") ?? throw new InvalidOperationException("--data is required");
+    var mc = Opt(args, "--mc") ?? throw new InvalidOperationException("--mc is required");
+    var data2 = Opt(args, "--data2");
+    int mbb = int.Parse(Opt(args, "--maxbarsback") ?? throw new InvalidOperationException("--maxbarsback is required (the study's user-specified value)"));
+    var compiled = new RoslynPowerLanguageCompiler().Compile(GoldenProbe.Strip(File.ReadAllText(file)), new CompileRequest { ClassName = "GoldenProbe" });
+    PrintDiags(compiled);
+    if (!compiled.Success) return 1;
+    var bars = BarFile.Load(data);
+    var ctx = new StrategyContext(new Instrument { SpecifiedMaxBarsBack = mbb }, bars, data2 == null ? null : BarFile.Load(data2));
+    ctx.Run(compiled.Factory(ctx));
+    var report = GoldenProbe.Compare(ctx, bars, File.ReadAllText(mc));
+    Console.WriteLine(report);
+    return report.Ok ? 0 : 2;
 }
 
 static int Transpile(string[] args)
