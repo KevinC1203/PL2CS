@@ -2,7 +2,7 @@
 
 # PL2CS
 
-PowerLanguage / EasyLanguage → C# 轉譯器、逐 bar 的執行期，以及 MultiCharts 對照檢查。它是 [pine2py](https://github.com/KevinC1203/pine2py) 的 C# 姊妹專案：一個小的 SOLID 函式庫，讓 [Algo_Trader](https://github.com/KevinC1203/Algo_Trader) 可以直接參考，不必相依任何券商 SDK。
+PowerLanguage / EasyLanguage → C# 轉譯器、逐 bar 的執行期，以及 MultiCharts 對照檢查。它是 pine2py 的 C# 姊妹專案：一個小的 SOLID 函式庫，讓 Algo_Trader 可以直接參考，不必相依任何券商 SDK。
 
 所有數值都是 `double`。不支援的語法與未知函式會變成診斷，帶有行、欄與代碼。它們不會被默默編成 `0`。
 

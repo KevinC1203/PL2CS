@@ -7,7 +7,7 @@
 
   How to use in MultiCharts / PowerLanguage Editor:
     1. New Indicator named PL2CS_GoldenExport, paste this file, compile.
-    2. Insert it on any chart (e.g. TX 5 or 15 minutes). Format Study > Properties:
+    2. Insert it on any chart. Format Study > Properties:
        Max number of bars study will reference = User Specified 40 (must match --maxbarsback).
        Leave "Update on every tick" off; only historical bars are needed.
     3. Set the OutFile input to a writable path. The file is rewritten on each recalculation.

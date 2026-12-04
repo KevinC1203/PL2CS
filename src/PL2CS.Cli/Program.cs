@@ -107,7 +107,7 @@ static int Verify(string[] args)
     int failures = 0;
     failures += RunOne(compiler, inst, dir, "", "TX~ 14 min.txt", null, "TX~   績效報告.xlsx", 35, , false);
     failures += RunOne(compiler, inst, dir, ".txt", "TX~ 5 分鐘.txt", null, "TX~   績效報告.xlsx", 22, , false);
-    //  strategy property. 300 is reserved on Data1 and on the 56-minute Data2.
+    // The study property is 300. 300 is reserved on Data1 and on Data2.
     failures += RunOne(compiler, inst, dir, ".txt", "TX~ 14 分鐘.txt", "TX~ 56 分鐘.txt", "TX~   績效報告.xlsx", 60, , true, strict: false, specifiedMaxBarsBack: 300);
     var batch2 = Opt(args, "--batch2") ?? Environment.GetEnvironmentVariable("");
     if (!string.IsNullOrWhiteSpace(batch2))
