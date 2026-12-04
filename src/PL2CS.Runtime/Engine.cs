@@ -136,10 +136,6 @@ public sealed partial class StrategyContext
         _inst = instrument;
         _d1 = data1.ToList();
         _d2 = data2?.ToList() ?? [];
-        BuildTr(_d1, _tr1);
-        BuildTr(_d2, _tr2);
-        BuildDays();
-        BuildAlign();
     }
 
     public int BarIndex => _i;
@@ -174,6 +170,7 @@ public sealed partial class StrategyContext
     public void BeginPass(bool reloadNonPersistOnly)
     {
         _passNo++;
+        CancelNonCarry();
         foreach (var v in _vars)
         {
             if (reloadNonPersistOnly && v.IntrabarPersist) continue;
@@ -477,6 +474,7 @@ public sealed partial class StrategyContext
             Kind = kind,
             Price = kind == OrderPriceKind.Market ? price : RoundPrice(price, side, kind)
         };
+        PrepareOrder(order, kind);
         if (when == OrderWhen.ThisBarOnClose) _thisClose.Add(order);
         else _generated.Add(order);
     }
@@ -487,80 +485,9 @@ public sealed partial class StrategyContext
     public double Undefined(string name) =>
         throw new NotSupportedException($"PL0300 Variable '{name}' is not declared.");
 
-    public void Run(StrategyBase strategy)
-    {
-        Strategy = strategy;
-        var next = new List<WorkingOrder>();
-        for (int i = 0; i < _d1.Count; i++)
-        {
-            _i = i;
-            int reserve = _inst.SpecifiedMaxBarsBack ?? Math.Max(strategy.MaxBarsBack, _inst.MinBarsBack);
-            CurrentBar = Math.Max(0, i + 1 - reserve);
-            // A user-specified MaxBarsBack is one strategy property. MultiCharts waits until
-            // every series has that many of its own bars. Without it, Data2 keeps the lookback
-            // detected on that stream (an Average of 240 reserves 240 Data2 bars, not the Data1 floor).
-            int reserve2 = _inst.SpecifiedMaxBarsBack ?? strategy.MaxBarsBackData2;
-            if (reserve2 > 0 && _d2.Count > 0)
-            {
-                int d2i = i < _d2At.Count ? _d2At[i] : -1;
-                if (d2i + 1 < reserve2) CurrentBar = 0;
-            }
-            bool active = CurrentBar >= 1;
-            if (active && _firstCalc < 0) _firstCalc = i;
-            if (!active)
-            {
-                next = [];
-                continue;
-            }
-            BeginPass(false);
-            var incoming = next.ToList();
-            var book = CaptureBook();
-            ProcessPending(incoming, _d1[i], armStops: false);
-            if (Aborted) break;
+    public void Run(StrategyBase strategy) => RunLoaded(strategy, sealEnd: true);
 
-            var events = Data2Events(i);
-            if (_inst.RecalculateOnData2Close && events.Count > 0 && _d2.Count > 0)
-            {
-                int saved = _d2At[i];
-                _d2At[i] = events[0] - 1;
-                strategy.OnBar();
-                FlushLibrary();
-                for (int e = 0; e < events.Count; e++)
-                {
-                    BeginPass(true);
-                    _d2At[i] = events[e];
-                    if (Aborted) break;
-                    strategy.OnBar();
-                    FlushLibrary();
-                }
-                _d2At[i] = saved;
-            }
-            else
-            {
-                strategy.OnBar();
-                FlushLibrary();
-            }
-            if (Aborted) break;
-            // The script runs at the close and arms SetStopLoss / SetProfitTarget. Those
-            // special orders are then applied to the path after the entry, and an entry
-            // stop that was skipped while the position was open can fill after the exit.
-            if (_entrySeg >= 0 && (_stopAmt != null || _targetAmt != null))
-            {
-                RestoreBook(book);
-                ProcessPending(incoming, _d1[i], armStops: true);
-            }
-            FillThisClose(_d1[i]);
-            if (_exitOnClose && _pos != 0 && (_i + 1 >= _d1.Count || _d1[_i + 1].Date != _d1[i].Date))
-            {
-                var side = _pos > 0 ? OrderSide.Sell : OrderSide.BuyToCover;
-                TryFill(new WorkingOrder { Side = side, Signal = "End of Day Exit", Qty = Math.Abs(_pos), Kind = OrderPriceKind.Market, When = OrderWhen.ThisBarOnClose }, _d1[i].Close, _d1[i]);
-            }
-            next = CurrentBar >= 1 ? FinalizeOrders() : [];
-            Commit();
-        }
-    }
-
-    internal BacktestResult Result()
+    public BacktestResult Result()
     {
         Trade? open = null;
         if (_pos != 0)
@@ -581,27 +508,40 @@ public sealed partial class StrategyContext
     {
         var list = new List<WorkingOrder>(_generated);
         AppendProtective(list);
+        foreach (var od in list)
+        {
+            if (od.IntentId == null && !od.EmitOnFill)
+                EmitResting(od, od.When == OrderWhen.ThisBarOnClose ? "ThisBarClose" : "NextBarOpen");
+            od.Carry = true;
+        }
         return list;
     }
 
-    private void AppendProtective(List<WorkingOrder> list, bool includeTarget = true)
+    private void AppendProtective(List<WorkingOrder> list, bool includeTarget = true, string timing = "NextBarOpen")
     {
+        void Add(OrderSide side, string signal, double price, OrderPriceKind kind)
+        {
+            var od = MakeExit(side, signal, price, kind);
+            list.Add(od);
+            if (!od.EmitOnFill) EmitResting(od, timing);
+        }
+
         if (_pos != 0 && _stopAmt is double stop)
         {
             double qtyForStop = _stopPerContract ? 1 : Math.Abs(_pos);
             double dist = stop / (_inst.PointValue * qtyForStop);
             if (_pos > 0)
-                list.Add(MakeExit(OrderSide.Sell, "Stop Loss", RoundPrice(_entry - dist, OrderSide.Sell, OrderPriceKind.Stop), OrderPriceKind.Stop));
+                Add(OrderSide.Sell, "Stop Loss", RoundPrice(_entry - dist, OrderSide.Sell, OrderPriceKind.Stop), OrderPriceKind.Stop);
             else
-                list.Add(MakeExit(OrderSide.BuyToCover, "Stop Loss", RoundPrice(_entry + dist, OrderSide.BuyToCover, OrderPriceKind.Stop), OrderPriceKind.Stop));
+                Add(OrderSide.BuyToCover, "Stop Loss", RoundPrice(_entry + dist, OrderSide.BuyToCover, OrderPriceKind.Stop), OrderPriceKind.Stop);
         }
         if (includeTarget && _pos != 0 && _targetAmt is double tgt)
         {
             double dist = tgt / (_inst.PointValue * Math.Abs(_pos));
             if (_pos > 0)
-                list.Add(MakeExit(OrderSide.Sell, "Profit Target", RoundPrice(_entry + dist, OrderSide.Sell, OrderPriceKind.Limit), OrderPriceKind.Limit));
+                Add(OrderSide.Sell, "Profit Target", RoundPrice(_entry + dist, OrderSide.Sell, OrderPriceKind.Limit), OrderPriceKind.Limit);
             else
-                list.Add(MakeExit(OrderSide.BuyToCover, "Profit Target", RoundPrice(_entry - dist, OrderSide.BuyToCover, OrderPriceKind.Limit), OrderPriceKind.Limit));
+                Add(OrderSide.BuyToCover, "Profit Target", RoundPrice(_entry - dist, OrderSide.BuyToCover, OrderPriceKind.Limit), OrderPriceKind.Limit);
         }
     }
 
@@ -623,64 +563,55 @@ public sealed partial class StrategyContext
 
     private void ArmProtective(List<WorkingOrder> pending)
     {
+        if (_sink != null)
+        {
+            foreach (var o in pending)
+                if (o.Signal is "Stop Loss" or "Profit Target")
+                    CancelWorking(o);
+        }
         pending.RemoveAll(o => o.Signal is "Stop Loss" or "Profit Target");
         // Profit-target amounts are often marked off the close, so they belong to the
         // next bar. The stop distance is known at the fill and can exit on the rest of this bar.
-        AppendProtective(pending, includeTarget: false);
+        AppendProtective(pending, includeTarget: false, timing: "Intrabar");
     }
 
-    private WorkingOrder MakeExit(OrderSide side, string signal, double price, OrderPriceKind kind) => new()
+    private WorkingOrder MakeExit(OrderSide side, string signal, double price, OrderPriceKind kind)
     {
-        Side = side,
-        Signal = signal,
-        Qty = Math.Abs(_pos),
-        Kind = kind,
-        Price = price,
-        When = OrderWhen.NextBar
-    };
+        var order = new WorkingOrder
+        {
+            Side = side,
+            Signal = signal,
+            Qty = Math.Abs(_pos),
+            Kind = kind,
+            Price = price,
+            When = OrderWhen.NextBar
+        };
+        PrepareOrder(order, kind);
+        return order;
+    }
 
     private void FillThisClose(Bar bar)
     {
+        _fillTiming = "ThisBarClose";
         foreach (var od in _thisClose)
+        {
+            if (!od.EmitOnFill) EmitResting(od, "ThisBarClose");
             TryFill(od, bar.Close, bar);
+        }
     }
 
     private void ProcessPending(List<WorkingOrder> orders, Bar bar, bool armStops)
     {
-        _entrySeg = -1;
         var pending = new List<WorkingOrder>(orders);
         double o = bar.Open, h = bar.High, l = bar.Low, c = bar.Close;
         bool upFirst = (h - o) < (o - l);
-        var path = upFirst ? new[] { o, h, l, c } : new[] { o, l, h, c };
-        _path = path;
-
-        var openHits = new List<(int pri, int idx, WorkingOrder od)>();
-        for (int i = 0; i < pending.Count; i++)
-        {
-            var od = pending[i];
-            if (od.Kind == OrderPriceKind.Market) openHits.Add((0, i, od));
-            else if (TriggeredAtOpen(od, o)) openHits.Add((1, i, od));
-        }
-        openHits.Sort((a, b) =>
-        {
-            int c1 = a.pri.CompareTo(b.pri);
-            if (c1 != 0) return c1;
-            if (a.pri == 0) return a.idx.CompareTo(b.idx);
-            double da = Math.Abs(a.od.Price - o), db = Math.Abs(b.od.Price - o);
-            int cd = db.CompareTo(da);
-            return cd != 0 ? cd : a.idx.CompareTo(b.idx);
-        });
-        var used = new HashSet<int>();
-        foreach (var hit in openHits)
-        {
-            if (!used.Add(hit.idx)) continue;
-            if (TryFill(hit.od, o, bar)) NoteEntry(hit.od, 0, o);
-        }
-        pending = pending.Where((od, idx) => !used.Contains(idx)).ToList();
+        _path = upFirst ? new[] { o, h, l, c } : new[] { o, l, h, c };
+        _fillTiming = "NextBarOpen";
+        FillOpens(pending, bar);
         if (armStops && _entryBar == _i && _pos != 0) ArmProtective(pending);
-
-        for (int s = 0; s < path.Length - 1; s++)
-            Walk(pending, path[s], path[s + 1], bar, s, armStops);
+        _fillTiming = "Intrabar";
+        for (int s = 0; s < _path.Length - 1; s++)
+            Walk(pending, _path[s], _path[s + 1], bar, s, armStops);
     }
 
     private void NoteEntry(WorkingOrder od, int seg, double price)
@@ -775,10 +706,12 @@ public sealed partial class StrategyContext
             case OrderSide.Buy:
                 _pos = qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
                 _entryBars.Add(_i);
+                AfterFill(od, price, qty);
                 return true;
             case OrderSide.SellShort:
                 _pos = -qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
                 _entryBars.Add(_i);
+                AfterFill(od, price, qty);
                 return true;
             case OrderSide.Sell:
             case OrderSide.BuyToCover:
@@ -801,6 +734,7 @@ public sealed partial class StrategyContext
                 });
                 _exitBars.Add(_i);
                 _pos = 0; _entry = 0; _entrySignal = "";
+                AfterFill(od, price, q);
                 return true;
             default:
                 return false;
@@ -959,45 +893,6 @@ public sealed partial class StrategyContext
         return list;
     }
 
-    private void BuildAlign()
-    {
-        int j = -1;
-        foreach (var b in _d1)
-        {
-            while (j + 1 < _d2.Count && _d2[j + 1].Time <= b.Time) j++;
-            _d2At.Add(j);
-        }
-    }
-
-    private void BuildDays()
-    {
-        for (int i = 0; i < _d1.Count; i++)
-        {
-            var b = _d1[i];
-            if (_days.Count == 0 || _days[^1].Date != b.Date)
-                _days.Add((b.Date, i, i, b.Open, b.High, b.Low, b.Close));
-            else
-            {
-                var d = _days[^1];
-                _days[^1] = (d.Date, d.Start, i, d.O, Math.Max(d.H, b.High), Math.Min(d.L, b.Low), b.Close);
-            }
-        }
-    }
-
-    private static void BuildTr(List<Bar> bars, List<double> tr)
-    {
-        for (int i = 0; i < bars.Count; i++)
-        {
-            double hl = bars[i].High - bars[i].Low;
-            if (i == 0) tr.Add(hl);
-            else
-            {
-                double pc = bars[i - 1].Close;
-                tr.Add(Math.Max(hl, Math.Max(Math.Abs(bars[i].High - pc), Math.Abs(bars[i].Low - pc))));
-            }
-        }
-    }
-
     public static double ElDate(DateTime d) => (d.Year - 1900) * 10000 + d.Month * 100 + d.Day;
 
     private static DateTime? DecodeElDate(double el)
@@ -1027,6 +922,17 @@ public sealed partial class StrategyContext
         public OrderWhen When;
         public OrderPriceKind Kind;
         public double Price;
+        public string StopMode = "Local";
+        public string FromEntry = "";
+        public string OcoGroup = "";
+        public string Validity = "OneBar";
+        public string Timing = "";
+        public string? IntentId;
+        public string? ReplacesIntentId;
+        public bool EmitOnFill;
+        public bool Filled;
+        public bool Cancelled;
+        public bool Carry;
     }
 }
 
@@ -1129,10 +1035,10 @@ public static class BacktestEngine
 {
     public static BacktestResult Run(Func<StrategyContext, StrategyBase> factory, Instrument instrument, IReadOnlyList<Bar> data1, IReadOnlyList<Bar>? data2 = null)
     {
-        var ctx = new StrategyContext(instrument, data1, data2);
-        var strategy = factory(ctx);
-        ctx.Run(strategy);
-        return ctx.Result();
+        var live = new LiveSession(factory);
+        live.Initialize(LiveConfig.FromInstrument(instrument, data2 is { Count: > 0 }));
+        live.WarmupRaw(data1, data2);
+        return live.Result();
     }
 }
 

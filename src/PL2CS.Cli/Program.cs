@@ -7,6 +7,7 @@ if (args.Length == 0)
         pl2cs backtest <file.el> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 200] [--maxbarsback N] [--trades out.csv]
         pl2cs verify --samples <mc-samples-dir>
         pl2cs golden <golden_export.el> --data <bars.txt> --mc <golden.csv> --maxbarsback N [--data2 <bars.txt>]
+        pl2cs live-replay <file.el> --data <bars.csv> [--data2 <bars.csv>] [--mode BarClose|Tick] [--stop-mode Local|Broker] [--tick 1] [--point 200] [--offset +00:00]
         """);
     return 1;
 }
@@ -20,6 +21,7 @@ try
         "backtest" => Backtest(args),
         "verify" => Verify(args),
         "golden" => Golden(args),
+        "live-replay" => LiveReplay(args),
         _ => Fail($"Unknown command '{cmd}'.")
     };
 }
@@ -45,6 +47,132 @@ static int Golden(string[] args)
     var report = GoldenProbe.Compare(ctx, bars, File.ReadAllText(mc));
     Console.WriteLine(report);
     return report.Ok ? 0 : 2;
+}
+
+static int LiveReplay(string[] args)
+{
+    var file = Need(args, 1);
+    var data = Opt(args, "--data") ?? throw new InvalidOperationException("--data is required");
+    var data2 = Opt(args, "--data2");
+    var mode = Opt(args, "--mode") ?? "BarClose";
+    var stop = Opt(args, "--stop-mode") ?? "Local";
+    var offset = Opt(args, "--offset") ?? "+00:00";
+    double tickSize = double.Parse(Opt(args, "--tick") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+    double point = double.Parse(Opt(args, "--point") ?? "200", System.Globalization.CultureInfo.InvariantCulture);
+    double commission = double.Parse(Opt(args, "--commission") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+    int? maxBarsBack = Opt(args, "--maxbarsback") is string mbb
+        ? int.Parse(mbb, System.Globalization.CultureInfo.InvariantCulture)
+        : null;
+    var compiled = new RoslynPowerLanguageCompiler().Compile(File.ReadAllText(file), new CompileRequest
+    {
+        ClassName = Path.GetFileNameWithoutExtension(file)
+    });
+    PrintDiags(compiled);
+    if (!compiled.Success) return 1;
+    var bars = BarFile.Load(data);
+    var bars2 = data2 == null ? null : BarFile.Load(data2);
+    var interval = Opt(args, "--interval") ?? InferInterval(bars);
+    var cfg = LiveConfig.FromInstrument(new Instrument
+    {
+        Symbol = Opt(args, "--strategy-id") ?? "strategy",
+        TickSize = tickSize,
+        PointValue = point,
+        CommissionPerFill = commission,
+        PriceScale = tickSize == 1 ? 1 : 100,
+        MinMove = tickSize == 1 ? 1 : tickSize * 100,
+        MinBarsBack = 50,
+        SpecifiedMaxBarsBack = maxBarsBack
+    }, bars2 != null, mode, stop);
+    cfg = new LiveConfig
+    {
+        StrategyId = cfg.StrategyId,
+        Symbols = cfg.Symbols,
+        Series = cfg.Series.Select(s => new SeriesSpec(s.Id, s.Id == "Data2" ? (Opt(args, "--interval2") ?? interval) : interval, s.Symbol)).ToList(),
+        Mode = mode,
+        MaxBarsBack = cfg.MaxBarsBack,
+        PointValue = cfg.PointValue,
+        SessionTemplateId = Opt(args, "--session") ?? "calendar-day",
+        StopMode = stop,
+        TimeOffset = offset,
+        TickSize = cfg.TickSize,
+        CommissionPerFill = cfg.CommissionPerFill,
+        PriceScale = cfg.PriceScale,
+        MinMove = cfg.MinMove,
+        MinBarsBack = cfg.MinBarsBack,
+        SpecifiedMaxBarsBack = cfg.SpecifiedMaxBarsBack,
+        MaxEntriesPerDirection = cfg.MaxEntriesPerDirection,
+        RecalculateOnData2Close = args.Contains("--recalc")
+    };
+    var live = new LiveSession(compiled.Factory);
+    live.Initialize(cfg);
+    var rows = new List<(DateTime Time, int Stream, Bar Bar)>();
+    foreach (var b in bars) rows.Add((b.Time, 1, b));
+    if (bars2 != null)
+        foreach (var b in bars2) rows.Add((b.Time, 2, b));
+    rows.Sort((a, b) =>
+    {
+        int c = a.Time.CompareTo(b.Time);
+        return c != 0 ? c : b.Stream.CompareTo(a.Stream);
+    });
+    if (mode.Equals("Tick", StringComparison.OrdinalIgnoreCase))
+    {
+        foreach (var row in rows)
+        {
+            if (row.Stream == 2)
+            {
+                foreach (var intent in live.OnBar("Data2", LiveBar.From(row.Bar, offset)))
+                    Console.WriteLine(LiveSession.FormatIntent(intent));
+            }
+            else
+            {
+                foreach (var tick in PathTicks(row.Bar))
+                    foreach (var intent in live.OnTick("Data1", new LiveTick
+                    {
+                        Time = LiveClock.Format(tick.Time, offset),
+                        Price = LiveJson.Dec(tick.Price),
+                        Volume = LiveJson.Dec(tick.Volume)
+                    }))
+                        Console.WriteLine(LiveSession.FormatIntent(intent));
+            }
+        }
+    }
+    else
+    {
+        foreach (var row in rows)
+        {
+            var id = row.Stream == 1 ? "Data1" : "Data2";
+            foreach (var intent in live.OnBar(id, LiveBar.From(row.Bar, offset)))
+                Console.WriteLine(LiveSession.FormatIntent(intent));
+        }
+    }
+    foreach (var intent in live.Complete())
+        Console.WriteLine(LiveSession.FormatIntent(intent));
+    return 0;
+}
+
+static string InferInterval(List<Bar> bars)
+{
+    if (bars.Count < 2) return "1";
+    var gaps = new List<double>();
+    for (int i = 1; i < Math.Min(bars.Count, 200); i++)
+        gaps.Add((bars[i].Time - bars[i - 1].Time).TotalMinutes);
+    gaps.Sort();
+    double g = gaps[gaps.Count / 2];
+    if (g >= 6 * 1440) return "W";
+    if (g >= 20 * 60) return "D";
+    int minutes = Math.Max(1, (int)Math.Round(g));
+    return minutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+}
+
+static IEnumerable<(DateTime Time, double Price, double Volume)> PathTicks(Bar bar)
+{
+    bool upFirst = (bar.High - bar.Open) < (bar.Open - bar.Low);
+    double[] path = upFirst ? [bar.Open, bar.High, bar.Low, bar.Close] : [bar.Open, bar.Low, bar.High, bar.Close];
+    for (int i = 0; i < path.Length; i++)
+    {
+        if (i > 0 && path[i] == path[i - 1]) continue;
+        yield return (bar.Time.AddSeconds(i), path[i], i == 0 ? bar.Volume : 0);
+    }
 }
 
 static int Transpile(string[] args)

@@ -181,7 +181,20 @@ namespace PL2CS.Runtime
 
         private sealed class CtxHost(StrategyContext c) : LibHost
         {
-            private readonly (int Type, double Interval) _kind = BarFields.Infer(c._d1);
+            private (int Type, double Interval) _kind;
+            private int _kindCount = -1;
+            private (int Type, double Interval) Kind
+            {
+                get
+                {
+                    if (_kindCount != c._d1.Count)
+                    {
+                        _kind = BarFields.Infer(c._d1);
+                        _kindCount = c._d1.Count;
+                    }
+                    return _kind;
+                }
+            }
             public override int BarIndex => c._i;
             public override long Pass => c._passNo;
             public override int CurrentBar(int stream = 1)
@@ -198,8 +211,9 @@ namespace PL2CS.Runtime
                 return idx < 0 || idx >= bars.Count ? 0 : BarFields.Read(bars[idx], field);
             }
             public override int BarsAvailable(int stream) => Math.Max(0, c.IndexOf(stream) + 1);
-            public override int BarType(int stream = 1) => _kind.Type;
-            public override double BarInterval(int stream = 1) => _kind.Interval;
+            public override int BarType(int stream = 1) => Kind.Type;
+            public override double BarInterval(int stream = 1) => Kind.Interval;
+            public override int BarStatus(int stream = 1) => stream <= 1 ? c._barStatus : 2;
             public override double BigPointValue => c._inst.PointValue;
             public override double PriceScale => c._inst.TickSize > 0 ? Math.Round(1 / c._inst.TickSize) : 1;
             public override double MinMove => 1;

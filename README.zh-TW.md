@@ -12,14 +12,15 @@ PowerLanguage / EasyLanguage → C# 轉譯器、逐 bar 的執行期，以及 Mu
 | --- | --- |
 | `src/PL2CS.Core` | 詞法分析、遞迴下降剖析器、有型別的 AST、語意檢查、C# 產生器、JSON IR。`LibraryManifest.g.cs` 列出 522 個 MultiCharts 函式名稱。 |
 | `src/PL2CS.Runtime` | 事件驅動的 bar 引擎、MultiCharts 成交模擬、`IStrategy` / `IPowerLanguageCompiler`。`Lib/` 是序列函式引擎；`Lib/Generated` 每個函式一個類別；`Lib/library.json` 是同一份清單，並帶有參數模式。 |
-| `src/PL2CS.Cli` | `pl2cs transpile`、`pl2cs backtest`、`pl2cs golden` |
-| `tests/PL2CS.Tests` | xUnit：語言、Roslyn 編譯、成交規則、函式庫 |
-| `docs/` | `architecture.md`（引擎）、`library.md`（路由、回測預設值、重新產生） |
+| `src/PL2CS.Cli` | `pl2cs transpile`、`pl2cs backtest`、`pl2cs golden`、`pl2cs live-replay` |
+| `tests/PL2CS.Tests` | xUnit：語言、Roslyn 編譯、成交規則、函式庫、即時工作階段 |
+| `docs/` | `architecture.md`（引擎）、`library.md`（路由、回測預設值、重新產生）、`live-interface.md`（增量工作階段） |
+| `schemas/live-interface.v1.json` | 共用的即時交易 JSON 契約 |
 | `tools/libgen` | `libgen.py` 依本機的 MultiCharts 匯出重寫產生出來的函式庫。該匯出不在這個 repo。 |
 | `tools/golden` | `golden_export.el`，供 `pl2cs golden` 對照的 MultiCharts 指標 |
 | `examples/cross_close.el` | 小型策略：close 向上穿越前一根 close 時，下一根 bar 買進；close 低於 open 時，於當根 bar 收盤賣出 |
 
-`PL2CS.Core` 不參考執行期。`PL2CS.Runtime` 參考 Core 只是為了掛載編譯器。策略透過 `StrategyContext` 下單、讀序列、讀每日 OHLC。實盤券商可以不使用內建的成交模擬，直接消費同一條委託串流。
+`PL2CS.Core` 不參考執行期。`PL2CS.Runtime` 參考 Core 只是為了掛載編譯器。策略透過 `StrategyContext` 下單、讀序列、讀每日 OHLC。宿主包一層 `LiveSession`，消費委託意圖；理論部位由引擎自己維護。
 
 ## 使用
 
@@ -28,6 +29,7 @@ dotnet build PL2CS.slnx
 dotnet run --project src/PL2CS.Cli -- transpile strategy.el -o out/Strategy.cs --ir out/Strategy.ir.json
 dotnet run --project src/PL2CS.Cli -- backtest strategy.el --data bars.csv --data2 bars2.csv --tick 1 --point 1
 dotnet run --project src/PL2CS.Cli -- golden tools/golden/golden_export.el --data bars.txt --mc golden.csv --maxbarsback 50
+dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --mode BarClose
 dotnet test PL2CS.slnx -c Release
 ```
 
@@ -42,6 +44,16 @@ var result = compiled.Run(
 ```
 
 `IStrategy` 是每根 bar 的回呼。`IPowerLanguageCompiler` 是 Algo_Trader 可以包起來的入口。
+
+## 即時介面
+
+`LiveSession`（`ILiveStrategy`）是增量的工作階段。`Initialize` 設定商品、序列、`BarClose` 或 `Tick` 模式、最大回溯根數、點值與交易時段範本。`Warmup` 重播歷史並丟棄委託意圖，同時把理論部位建立起來。`OnBar` 與 `OnTick` 回傳委託意圖。`OnFill` 記錄券商成交，不改動理論部位。`Reconcile` 回報部位落差。`SaveState` / `RestoreState` 以帶版本的 JSON 往返。`Complete` 結束工作階段，讓最後一根 bar 與一份做完的回測一致。
+
+批次回測就是同一個工作階段：先暖機整段序列，再結束工作階段。契約在 [docs/live-interface.md](docs/live-interface.md) 與 [schemas/live-interface.v1.json](schemas/live-interface.v1.json)。
+
+```bash
+dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --data2 bars2.csv --mode BarClose --stop-mode Local
+```
 
 ## 引擎對齊的 MultiCharts 行為
 
