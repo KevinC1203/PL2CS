@@ -131,8 +131,11 @@ public sealed class LiveSession : ILiveStrategy
     public void OnFill(FillReport fill)
     {
         Ensure();
+        // The engine self-fills in theoretical mode (backtests and the live stepper).
+        // A broker report moves the book only when that intent is still working.
         // A fractional or unreadable futures quantity is recorded and does not move the book.
         _brokerFills.Add(fill);
+        _ctx!.ApplyBrokerFill(fill);
         if (_recording)
             _events.Add(new LiveEvent { Type = "fill", Fill = fill });
     }

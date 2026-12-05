@@ -49,6 +49,38 @@ public sealed partial class StrategyContext
         return _orderStopMode;
     }
 
+    /// <summary>
+    /// Applies a venue fill to the theoretical book when the intent is still working.
+    /// An intent the stepper already filled is left alone so the position is not doubled.
+    /// </summary>
+    internal bool ApplyBrokerFill(FillReport fill)
+    {
+        if (fill == null || string.IsNullOrWhiteSpace(fill.IntentId)) return false;
+        if (!LiveJson.TryQty(fill.Qty, out var qty, out var whole) || !whole || qty == 0) return false;
+        var order = FindWorking(fill.IntentId);
+        if (order == null || order.Filled || order.Cancelled) return false;
+        if (_i < 0 || _d1.Count == 0) return false;
+        var price = LiveJson.Num(fill.Price);
+        if (!TryFill(order, price, _d1[_i])) return false;
+        _tickPending.Remove(order);
+        _queued.Remove(order);
+        _thisClose.Remove(order);
+        _generated.Remove(order);
+        return true;
+    }
+
+    private WorkingOrder? FindWorking(string intentId)
+    {
+        static WorkingOrder? Hit(List<WorkingOrder> list, string id) =>
+            list.LastOrDefault(order => order.IntentId == id && !order.Filled && !order.Cancelled);
+
+        return Hit(_resting, intentId)
+            ?? Hit(_tickPending, intentId)
+            ?? Hit(_queued, intentId)
+            ?? Hit(_thisClose, intentId)
+            ?? Hit(_generated, intentId);
+    }
+
     internal void SetStopModeLive(string mode)
     {
         if (mode is not ("Local" or "Broker"))
