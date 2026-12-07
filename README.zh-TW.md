@@ -18,7 +18,7 @@ PowerLanguage / EasyLanguage → C# 轉譯器、逐 bar 的執行期，以及 Mu
 | `schemas/live-interface.v1.json` | 共用的即時交易 JSON 契約 |
 | `tools/libgen` | `libgen.py` 依本機的 MultiCharts 匯出重寫產生出來的函式庫。該匯出不在這個 repo。 |
 | `tools/golden` | `golden_export.el`，供 `pl2cs golden` 對照的 MultiCharts 指標 |
-| `examples/.el` | 小型策略：close 向上穿越前一根 close 時，下一根 bar 買進；close 低於 open 時，於當根 bar 收盤賣出 |
+| `examples/ema_cross.el` | 公開範例：快 EMA 向上穿越慢 EMA 時，下一根 bar 買進；反向穿越時下一根 bar 賣出；多單以 ATR 移動停損出場 |
 
 `PL2CS.Core` 不參考執行期。`PL2CS.Runtime` 參考 Core 只是為了掛載編譯器。策略透過 `StrategyContext` 下單、讀序列、讀每日 OHLC。宿主包一層 `LiveSession`，消費委託意圖；理論部位由引擎自己維護。
 
