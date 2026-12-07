@@ -17,7 +17,7 @@
   "pl2cs golden" removes them and runs the rest, which is identical to the unit-test probe. }
 
 {GOLDEN-PRINT-BEGIN}
-inputs: OutFile("C:\PL2CS\golden.csv");
+inputs: OutFile("golden.csv");
 {GOLDEN-PRINT-END}
 vars: pxa(0), pxao(0), psma(0), prsi(0), pmacd(0), ptrix(0), pcum(0), pobv(0), pad(0),
       psfc(0), pafc(0), ppo(0), phfc(0), plfc(0), phi(0), plo(0), pmom(0), proc(0),

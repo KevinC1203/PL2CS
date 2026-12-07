@@ -149,8 +149,15 @@ public class LiveInterfaceTests
             new Bar(new DateTime(2024, 1, 3, 10, 0, 0), 11, 14, 10, 13, 1),
             new Bar(new DateTime(2024, 1, 3, 10, 5, 0), 13, 15, 12, 14, 1)
         });
-        var sample = Compile(File.ReadAllText(RepoFile("examples/cross_close.el")), "SampleLive");
-        Check("sample", sample, Unit, Wave(16));
+        var sample = Compile(File.ReadAllText(RepoFile("examples/ema_cross.el")), "SampleLive");
+        var tSample = new DateTime(2024, 6, 3, 9, 0, 0);
+        var sampleBars = new List<Bar>();
+        for (int i = 0; i < 45; i++)
+        {
+            double cl = i < 25 ? 100 : 100 + (i - 24);
+            sampleBars.Add(new Bar(tSample.AddMinutes(5 * i), cl, cl + 1, cl - 1, cl, 1));
+        }
+        Check("sample", sample, Unit, sampleBars);
 
         Assert.True(failures.Count == 0, string.Join("\n---\n", failures));
     }
