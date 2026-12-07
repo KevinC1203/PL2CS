@@ -78,9 +78,7 @@ The 0.006 snap is the smallest bias that lifts a sell stop at `23254.9947` onto 
 
 A length of N on a data series reserves N bars of that series. No extra pad is added. `vars: c1(c)` parses as a series initializer and starts at 0, with warning `PL0110`.
 
-## Workbooks
-
-`pl2cs verify --batch2 <dir>` reads MultiCharts performance workbooks written in English. The trade list is the sheet named "List of Trades", not the first sheet. Dates and times are Excel serials. A price above 20000 is left as a price.
+## Dates
 
 `Month(date)` reads the middle pair of the EasyLanguage date with integer division. `1260708 / 100 % 100` is 7. The same operations in floating point leave the day as a fraction, so July 8 is 7.08 and `month(date) <> 7` is true all month.
 

@@ -18,7 +18,7 @@ Everything numeric is `double`. Unsupported syntax and unknown functions are dia
 | `schemas/live-interface.v1.json` | Shared live-trading JSON contract |
 | `tools/libgen` | `libgen.py` rewrites the generated library from a local MultiCharts export. The export is not in this repo. |
 | `tools/golden` | `golden_export.el`, the MultiCharts indicator `pl2cs golden` compares against |
-| `examples/.el` | Small strategy: buy next bar when close crosses over the prior close, and sell this bar on close when close is below open |
+| `examples/ema_cross.el` | Public sample: buy the next bar when a fast EMA crosses over a slow EMA, sell the next bar on the cross back, and trail a long with an ATR stop |
 
 `PL2CS.Core` does not reference the runtime. `PL2CS.Runtime` references Core only to host the compiler. Strategies talk to `StrategyContext` (orders, series, daily OHLC). A host wraps `LiveSession` and consumes order intents; the engine keeps the theoretical position.
 
