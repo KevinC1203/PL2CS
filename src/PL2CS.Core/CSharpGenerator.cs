@@ -49,6 +49,8 @@ public sealed class CSharpGenerator
             // counted below after we know; emit array sized later. We'll count first.
         }
         int onces = CountOnce(program);
+        foreach (var fn in functions)
+            onces += CountOnce(fn.Body);
         if (onces > 0) Line($"private readonly bool[] _once = new bool[{onces}];");
         Line("//__LIBFIELDS__");
         Line($"public override int MaxBarsBack => {mbb1};");
@@ -102,6 +104,11 @@ public sealed class CSharpGenerator
             case IfStmt i: EnsureStmt(i.Then); if (i.Else != null) EnsureStmt(i.Else); break;
             case BlockStmt b: foreach (var c in b.Body) EnsureStmt(c); break;
             case ForStmt f: EnsureStmt(f.Body); break;
+            case WhileStmt w: EnsureStmt(w.Body); break;
+            case SwitchStmt sw:
+                foreach (var c in sw.Cases) EnsureStmt(c.Body);
+                if (sw.Default != null) EnsureStmt(sw.Default);
+                break;
             case OnceStmt o: EnsureStmt(o.Body); break;
         }
     }
@@ -123,12 +130,27 @@ public sealed class CSharpGenerator
 
     private void EmitFunction(UserFunction fn)
     {
-        var pars = string.Join(", ", fn.Inputs.Select(i => $"double {Safe(i.Name)}"));
+        var pars = string.Join(", ", fn.Inputs.Select(i => IsBoolArrayRefInput(i)
+            ? $"bool[] {Safe(i.Name)}"
+            : IsArrayRefInput(i)
+            ? $"double[] {Safe(i.Name)}"
+            : IsRefInput(i) ? $"ref double {Safe(i.Name)}" : $"double {Safe(i.Name)}"));
         Line($"private double {Safe(fn.Name)}({pars})");
         Line("{");
         _indent++;
         foreach (var loc in fn.Locals)
-            Line($"double {Safe(loc.Name)} = {loc.Init.ToString("R", CultureInfo.InvariantCulture)};");
+        {
+            if (loc.Dims is { Count: > 0 })
+            {
+                int size = loc.Dims[0] is NumberExpr n ? (int)n.Value + 1 : 32;
+                if (IsBoolArrayLocal(loc))
+                    Line($"bool[] {Safe(loc.Name)} = new bool[{size}];");
+                else
+                    Line($"double[] {Safe(loc.Name)} = new double[{size}];");
+            }
+            else
+                Line($"double {Safe(loc.Name)} = {loc.Init.ToString("R", CultureInfo.InvariantCulture)};");
+        }
         foreach (var extra in ImplicitLocals(fn))
             Line($"double {Safe(extra)} = 0;");
         foreach (var st in fn.Body.Body)
@@ -153,7 +175,15 @@ public sealed class CSharpGenerator
             case EmptyStmt or VarDeclStmt:
                 break;
             case AssignStmt a:
-                Line($"{EmitTarget(a.Target, inFunction)} = {EmitExpr(a.Value, inFunction)};");
+                if (inFunction != null && a.Target is NameExpr rtn
+                    && rtn.Name.Equals(inFunction.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    Line($"return {EmitExpr(a.Value, inFunction)};");
+                    break;
+                }
+                if (inFunction != null && a.Target is IndexExpr && EmitBoolArrayAssign(a, inFunction))
+                    break;
+                Line($"{EmitTarget(a.Target, inFunction)} = {EmitAssignRhs(a.Value, a.Target, inFunction)};");
                 break;
             case ExprStmt e when e.Expr is CallExpr c && c.Target is NameExpr n && IsOrderDirective(n.Name):
                 EmitDirective(n.Name, c, inFunction);
@@ -164,6 +194,12 @@ public sealed class CSharpGenerator
             case ExprStmt e when e.Expr is CallExpr { Target: NameExpr ln } && LibraryManifest.Contains(ln.Name)
                                  && !Builtins.Sigs.ContainsKey(ln.Name):
                 Line($"_ = {EmitExpr(e.Expr, inFunction)};");
+                break;
+            case ExprStmt e when e.Expr is CallExpr c && c.Target is NameExpr vn && StrategyStubs.IsVoidCall(vn.Name):
+                EmitVoidStubCall(vn.Name, c, inFunction);
+                break;
+            case ExprStmt e when e.Expr is CallExpr c2 && c2.Target is NameExpr dn && StrategyStubs.IsDrawingIdCall(dn.Name):
+                Line($"{Safe(dn.Name)}({string.Join(", ", c2.Args.Select(a => EmitExpr(a, inFunction)))});");
                 break;
             case ExprStmt e:
                 Line($"{EmitExpr(e.Expr, inFunction)};");
@@ -190,6 +226,30 @@ public sealed class CSharpGenerator
                 var step = f.Down ? "-=" : "+=";
                 Line($"for ({v} = {EmitExpr(f.From, inFunction)}; {v} {cmp} {EmitExpr(f.To, inFunction)}; {v} {step} 1)");
                 EmitAsBlock(f.Body, inFunction);
+                break;
+            case WhileStmt w:
+                Line($"while ({EmitBool(w.Condition, inFunction)})");
+                EmitAsBlock(w.Body, inFunction);
+                break;
+            case SwitchStmt sw:
+                Line("switch (Ctx.Symbol)");
+                Line("{");
+                _indent++;
+                foreach (var c in sw.Cases)
+                {
+                    foreach (var label in c.Labels)
+                        Line($"case \"{Esc(label)}\":");
+                    EmitSwitchBody(c.Body, inFunction);
+                    Line("break;");
+                }
+                if (sw.Default != null)
+                {
+                    Line("default:");
+                    EmitSwitchBody(sw.Default, inFunction);
+                }
+                Line("break;");
+                _indent--;
+                Line("}");
                 break;
             case OnceStmt o:
                 int id = _once++;
@@ -223,6 +283,36 @@ public sealed class CSharpGenerator
         }
     }
 
+    private void EmitSwitchBody(Stmt s, UserFunction? fn)
+    {
+        if (s is BlockStmt b)
+        {
+            foreach (var c in b.Body) EmitStmt(c, fn);
+            return;
+        }
+        EmitStmt(s, fn);
+    }
+
+    private void EmitVoidStubCall(string name, CallExpr c, UserFunction? fn)
+    {
+        var args = string.Join(", ", c.Args.Select(a => EmitExpr(a, fn)));
+        var lower = name.ToLowerInvariant();
+        if (lower is "print")
+            Line($"Ctx.LibHost.Print({StubTextArg(c, fn)});");
+        else if (lower is "alert")
+            Line($"Ctx.LibHost.Alert({StubTextArg(c, fn)});");
+        else if (lower is "setcustomfitnessvalue")
+            Line($"Ctx.LibHost.SetCustomFitnessValue({args});");
+        else
+            Line($"{Safe(name)}({args});");
+    }
+
+    private string StubTextArg(CallExpr c, UserFunction? fn)
+    {
+        if (c.Args.Count == 0) return "\"\"";
+        return c.Args[0] is StringExpr s ? "\"" + Esc(s.Value) + "\"" : $"({EmitExpr(c.Args[0], fn)}).ToString(System.Globalization.CultureInfo.InvariantCulture)";
+    }
+
     private void EmitOrder(OrderStmt o, UserFunction? fn)
     {
         var side = o.Side.ToString();
@@ -249,10 +339,14 @@ public sealed class CSharpGenerator
 
     private string EmitTarget(Expr target, UserFunction? fn) => target switch
     {
-        NameExpr n when fn != null && (fn.Locals.Any(l => l.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase))
-            || fn.Inputs.Any(i => i.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase))
-            || Builtins.IsValueName(n.Name))
+        NameExpr n when fn != null && fn.Locals.FirstOrDefault(l => l.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)) is { } lcn
+            => Safe(lcn.Name),
+        NameExpr n when fn != null && fn.Inputs.FirstOrDefault(i => i.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)) is { } icn
+            => Safe(icn.Name),
+        NameExpr n when fn != null && Builtins.IsValueName(n.Name)
             => Safe(n.Name),
+        IndexExpr ix when fn != null && TryFnArrayElement(ix, fn, out var elt)
+            => elt,
         NameExpr n => VarRef(n.Name, fn),
         _ => EmitExpr(target, fn)
     };
@@ -269,6 +363,11 @@ public sealed class CSharpGenerator
                 case IfStmt i: Walk(i.Then); if (i.Else != null) Walk(i.Else); break;
                 case BlockStmt b: foreach (var c in b.Body) Walk(c); break;
                 case ForStmt f: Walk(f.Body); break;
+                case WhileStmt w: Walk(w.Body); break;
+                case SwitchStmt sw:
+                    foreach (var c in sw.Cases) Walk(c.Body);
+                    if (sw.Default != null) Walk(sw.Default);
+                    break;
                 case OnceStmt o: Walk(o.Body); break;
             }
         }
@@ -314,8 +413,30 @@ public sealed class CSharpGenerator
     private string RawCompare(BinaryExpr b, UserFunction? fn)
     {
         var op = b.Op switch { "=" => "==", "<>" => "!=", _ => b.Op };
+        if (IsBoolTyped(b.Left, fn) || IsBoolTyped(b.Right, fn))
+        {
+            var l = EmitBoolish(b.Left, fn);
+            var r = EmitBoolish(b.Right, fn);
+            return $"({l} {op} {r})";
+        }
         return $"({EmitExpr(b.Left, fn)} {op} {EmitExpr(b.Right, fn)})";
     }
+
+    private bool IsBoolTyped(Expr e, UserFunction? fn) => e switch
+    {
+        BoolExpr => true,
+        IndexExpr ix => TryFnBoolElement(ix, fn, out _),
+        NameExpr n when fn != null && fn.Locals.Any(l => l.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase) && IsBoolArrayLocal(l)) => true,
+        _ => false
+    };
+
+    private string EmitBoolish(Expr e, UserFunction? fn) => e switch
+    {
+        BoolExpr b => b.Value ? "true" : "false",
+        NumberExpr n => n.Value != 0 ? "true" : "false",
+        IndexExpr ix when TryFnBoolElement(ix, fn, out var elt) => elt,
+        _ => $"(({EmitExpr(e, fn)}) != 0)"
+    };
 
     private bool HasDirectHistory(Expr e, UserFunction? fn) =>
         TryPrice(e, out _, out _, out _) || e is NumberExpr
@@ -374,8 +495,35 @@ public sealed class CSharpGenerator
         if (ix.Target is NameExpr ln && !IsShadowed(ln.Name, fn) && LibraryManifest.Contains(ln.Name)
             && LibraryManifest.TryGet(ln.Name, out var le0) && le0.Inputs.Length == 0)
             return EmitLib(le0, [], fn, ix.Index);
-        return $"{EmitExpr(ix.Target, fn)}";
+        if (ix.Target is NameExpr fnArr && TryFnArrayElement(ix, fn, out var code))
+            return code;
+        if (fn != null && ix.Target is NameExpr sn && TryFnScalarHistory(ix, fn, out var hist))
+            return hist;
+        return $"{EmitExpr(ix.Target, fn)}[((int)({EmitExpr(ix.Index, fn)}))]";
     }
+
+    private bool TryFnScalarHistory(IndexExpr ix, UserFunction fn, out string code)
+    {
+        code = "";
+        if (ix.Target is not NameExpr tn) return false;
+        var loc = fn.Locals.FirstOrDefault(l => l.Name.Equals(tn.Name, StringComparison.OrdinalIgnoreCase));
+        if (loc?.Dims is { Count: > 0 }) return false;
+        if (loc != null)
+        {
+            code = EmitFnScalarAgo(Safe(loc.Name), ix.Index, fn);
+            return true;
+        }
+        var inp = fn.Inputs.FirstOrDefault(i => i.Name.Equals(tn.Name, StringComparison.OrdinalIgnoreCase));
+        if (inp != null && !IsArrayRefInput(inp) && !IsBoolArrayRefInput(inp))
+        {
+            code = EmitFnScalarAgo(Safe(inp.Name), ix.Index, fn);
+            return true;
+        }
+        return false;
+    }
+
+    private static string EmitFnScalarAgo(string field, Expr index, UserFunction? fn) =>
+        field;
 
     private string EmitOf(OfDataExpr od, UserFunction? fn)
     {
@@ -404,6 +552,9 @@ public sealed class CSharpGenerator
             "marketposition" => "MarketPosition",
             "openpositionprofit" => "OpenPositionProfit",
             "entryprice" => "EntryPrice(0)",
+            "entrydate" => "EntryDate(0)",
+            "exitdate" => "ExitDate(1)",
+            "getusername" => "GetUserName()",
             "currentcontracts" => "CurrentContracts",
             "bigpointvalue" => "BigPointValue",
             "pricescale" => "PriceScale",
@@ -411,9 +562,12 @@ public sealed class CSharpGenerator
             "totaltrades" => "TotalTrades",
             "barssinceentry" => "BarsSinceEntry()",
             "truerange" => "TrueRange()",
+            _ when StrategyStubs.IsAppInfoCode(name) => StrategyStubs.EmitAppInfoCode(name),
             _ when Builtins.Sigs.TryGetValue(name, out var sig) && !Builtins.Core.Contains(name) && sig.Kinds.Length == 0
                 => sig.Property ? $"Ctx.{sig.Method}" : $"Ctx.{sig.Method}()",
             _ when LibraryManifest.TryGet(name, out var lib) && lib.Inputs.Length == 0 => EmitLib(lib, [], fn, null),
+            _ when _functions.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } ufn
+                => $"{Safe(ufn.Name)}()",
             _ => $"Undefined(\"{Esc(name)}\")"
         };
     }
@@ -487,14 +641,32 @@ public sealed class CSharpGenerator
             "barssinceentry" => "BarsSinceEntry",
             "barssinceexit" => "BarsSinceExit",
             "exitdate" => "ExitDate",
+            "entrydate" => "EntryDate",
+            "getusername" => "GetUserName",
             "ld" or "ltd" => "LastTradingDate",
             "closed2" => "CloseD2",
+            "sessionendday" => "LibSessionEndDay",
+            "sessionstartday" => "LibSessionStartDay",
+            "sessionstarttime" => "LibSessionStartTime",
+            "sessionendtime" => "LibSessionEndTime",
             _ => null
         };
         if ((lower is "highest" or "lowest") && c.Args.Count >= 2)
             return EmitDerived(lower == "highest" ? "Highest" : "Lowest", c.Args[0], c.Args[1], fn);
         if (mapped == null && Builtins.Sigs.TryGetValue(lower, out var sig))
             return EmitSig(sig, c, fn);
+        if (mapped is "LibSessionEndDay" or "LibSessionStartDay" or "LibSessionStartTime" or "LibSessionEndTime")
+        {
+            var sessType = c.Args.Count > 0 ? EmitExpr(c.Args[0], fn) : "0";
+            var sessNum = c.Args.Count > 1 ? EmitExpr(c.Args[1], fn) : "1";
+            return mapped switch
+            {
+                "LibSessionEndDay" => $"Ctx.LibHost.SessionEndDay((int)({sessType}), (int)({sessNum}))",
+                "LibSessionStartDay" => $"Ctx.LibHost.SessionStartDay((int)({sessType}), (int)({sessNum}))",
+                "LibSessionStartTime" => $"Ctx.LibHost.SessionStartTime((int)({sessType}), (int)({sessNum}))",
+                _ => $"Ctx.LibHost.SessionEndTime((int)({sessType}), (int)({sessNum}))",
+            };
+        }
         if (mapped != null)
         {
             var args = Args();
@@ -504,8 +676,30 @@ public sealed class CSharpGenerator
         // project .el file or the unsupported-function stub.
         if (LibraryManifest.TryGet(lower, out var entry))
             return EmitLib(entry, c.Args, fn, null);
+        if (StrategyStubs.IsGetAppInfo(name))
+        {
+            var arg = c.Args.Count > 0 ? EmitExpr(c.Args[0], fn) : "0";
+            return $"Ctx.LibHost.GetAppInfo((int)({arg}))";
+        }
+        if (StrategyStubs.IsDrawingIdCall(name))
+            return $"({Safe(name)}({Args()}))";
+        if (StrategyStubs.IsVoidCall(name))
+            return "0";
         var user = _functions.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (user != null) return $"{Safe(user.Name)}({Args()})";
+        if (user != null)
+        {
+            var parts = new List<string>();
+            for (int i = 0; i < c.Args.Count; i++)
+            {
+                if (i < user.Inputs.Count && (IsArrayRefInput(user.Inputs[i]) || IsBoolArrayRefInput(user.Inputs[i])))
+                    parts.Add(EmitUserArrayArg(c.Args[i], fn));
+                else if (i < user.Inputs.Count && IsRefInput(user.Inputs[i]))
+                    parts.Add("ref " + EmitRef(c.Args[i], fn));
+                else
+                    parts.Add(EmitExpr(c.Args[i], fn));
+            }
+            return $"{Safe(user.Name)}({string.Join(", ", parts)})";
+        }
         return $"Unsupported(\"{Esc(name)}\", {n.Span.Start.Line}, {n.Span.Start.Column})";
     }
 
@@ -522,8 +716,10 @@ public sealed class CSharpGenerator
     {
         if (fn != null)
         {
-            if (fn.Locals.Any(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return Safe(name);
-            if (fn.Inputs.Any(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return Safe(name);
+            var loc = fn.Locals.FirstOrDefault(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (loc != null) return Safe(loc.Name);
+            var inp = fn.Inputs.FirstOrDefault(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (inp != null) return Safe(inp.Name);
         }
         if (_symbols.TryGetValue(name, out var sym)) return $"{sym.Field}.Value";
         return $"Undefined(\"{Esc(name)}\")";
@@ -625,6 +821,8 @@ public sealed class CSharpGenerator
         BlockStmt b => b.Body.Sum(CountOnce),
         IfStmt i => CountOnce(i.Then) + (i.Else == null ? 0 : CountOnce(i.Else)),
         ForStmt f => CountOnce(f.Body),
+        WhileStmt w => CountOnce(w.Body),
+        SwitchStmt sw => sw.Cases.Sum(c => CountOnce(c.Body)) + (sw.Default == null ? 0 : CountOnce(sw.Default)),
         _ => 0
     };
 
@@ -770,6 +968,106 @@ public sealed class CSharpGenerator
             return $"new ElemRef({arr.Field}, {string.Join(", ", idx)})";
         }
         return $"new BoxRef({EmitExpr(a, fn)})";
+    }
+
+    private static bool IsRefInput(VarSymbol sym) =>
+        sym.InputType != null && sym.InputType.Contains("ref", StringComparison.OrdinalIgnoreCase)
+        && !IsArrayRefInput(sym);
+
+    private static bool IsArrayRefInput(VarSymbol sym) =>
+        sym.InputType != null && sym.InputType.Contains("arrayref", StringComparison.OrdinalIgnoreCase)
+        && !IsBoolArrayRefInput(sym);
+
+    private static bool IsBoolArrayRefInput(VarSymbol sym) =>
+        sym.InputType != null && sym.InputType.Contains("truefalsearrayref", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBoolArrayLocal(VarSymbol sym)
+    {
+        if (sym.InputType != null && sym.InputType.Contains("truefalse", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (sym.Name.Contains("cross", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private bool TryFnBoolElement(IndexExpr ix, UserFunction? fn, out string code)
+    {
+        code = "";
+        if (fn == null || ix.Target is not NameExpr tn) return false;
+        var inp = fn.Inputs.FirstOrDefault(i => i.Name.Equals(tn.Name, StringComparison.OrdinalIgnoreCase));
+        if (inp != null && IsBoolArrayRefInput(inp))
+        {
+            code = $"{Safe(inp.Name)}[(int)({EmitExpr(ix.Index, fn)})]";
+            return true;
+        }
+        var loc = fn.Locals.FirstOrDefault(l => l.Name.Equals(tn.Name, StringComparison.OrdinalIgnoreCase));
+        if (loc != null && IsBoolArrayLocal(loc))
+        {
+            code = $"{Safe(loc.Name)}[(int)({EmitExpr(ix.Index, fn)})]";
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryFnArrayElement(IndexExpr ix, UserFunction? fn, out string code)
+    {
+        code = "";
+        if (fn == null || ix.Target is not NameExpr tn) return false;
+        var loc = fn.Locals.FirstOrDefault(l => l.Name.Equals(tn.Name, StringComparison.OrdinalIgnoreCase));
+        if (loc?.Dims is { Count: > 0 })
+        {
+            code = $"{Safe(loc.Name)}[(int)({EmitExpr(ix.Index, fn)})]";
+            return true;
+        }
+        var inp = fn.Inputs.FirstOrDefault(i => i.Name.Equals(tn.Name, StringComparison.OrdinalIgnoreCase));
+        if (inp != null && (IsArrayRefInput(inp) || IsBoolArrayRefInput(inp)))
+        {
+            code = $"{Safe(inp.Name)}[(int)({EmitExpr(ix.Index, fn)})]";
+            return true;
+        }
+        return false;
+    }
+
+    private string EmitUserArrayArg(Expr e, UserFunction? fn) => e switch
+    {
+        NameExpr n when fn != null && fn.Locals.Any(l => l.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase) && l.Dims is { Count: > 0 })
+            => Safe(fn.Locals.First(l => l.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)).Name),
+        NameExpr n => VarRef(n.Name, fn).Replace(".Value", ""),
+        _ => EmitExpr(e, fn),
+    };
+
+    private bool EmitBoolArrayAssign(AssignStmt a, UserFunction fn)
+    {
+        if (a.Target is not IndexExpr ix || !TryFnArrayElement(ix, fn, out var elt)) return false;
+        if (fn.Inputs.Any(i => i.Name.Equals(((NameExpr)ix.Target!).Name, StringComparison.OrdinalIgnoreCase) && IsBoolArrayRefInput(i)))
+        {
+            Line($"{elt} = {EmitBoolRhs(a.Value, fn)};");
+            return true;
+        }
+        var loc = fn.Locals.FirstOrDefault(l => l.Name.Equals(((NameExpr)ix.Target).Name, StringComparison.OrdinalIgnoreCase));
+        if (loc != null && IsBoolArrayLocal(loc))
+        {
+            Line($"{elt} = {EmitBoolRhs(a.Value, fn)};");
+            return true;
+        }
+        return false;
+    }
+
+    private string EmitBoolRhs(Expr value, UserFunction? fn) =>
+        value is BoolExpr b ? (b.Value ? "true" : "false") : $"(({EmitBool(value, fn)}) != 0)";
+
+    private string EmitAssignRhs(Expr value, Expr target, UserFunction? fn)
+    {
+        if (target is IndexExpr ix && fn != null && TryFnArrayElement(ix, fn, out _))
+        {
+            var inp = fn.Inputs.FirstOrDefault(i => ix.Target is NameExpr n && i.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase));
+            if (inp != null && IsBoolArrayRefInput(inp))
+                return EmitBoolRhs(value, fn);
+            var loc = fn.Locals.FirstOrDefault(l => ix.Target is NameExpr n && l.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase));
+            if (loc != null && IsBoolArrayLocal(loc))
+                return EmitBoolRhs(value, fn);
+        }
+        return EmitExpr(value, fn);
     }
 
     private static string Safe(string name)

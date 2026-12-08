@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "stats": {
+    "topics": 947,
+    "keywords": 244,
+    "functions": 380,
+    "drawing": 221,
+    "skip": 102,
+    "nameSetSha256": "baad58ac7421b6803cbabc7b2940d2edbea742fb7aade14b8d65d7013e3b667a"
+  },
+  "pl2csLexerKeywordCount": 46,
+  "chmStrategyKeywordCount": 83,
+  "chmFunctionCount": 380,
+  "libraryManifestCount": 522,
+  "chmStrategyKeywords": [
+    "Above",
+    "All",
+    "And",
+    "Array",
+    "Arrays",
+    "Begin",
+    "Below",
+    "Break",
+    "Buy",
+    "BuyToCover",
+    "case",
+    "Contract",
+    "Contracts",
+    "Cover",
+    "Cross",
+    "Crosses",
+    "DownTo",
+    "Else",
+    "End",
+    "Entry",
+    "False",
+    "For",
+    "Higher",
+    "If",
+    "Input",
+    "Inputs",
+    "IntraBarPersist",
+    "Limit",
+    "Lower",
+    "Market",
+    "Not",
+    "Numeric",
+    "NumericArray",
+    "NumericArrayRef",
+    "NumericRef",
+    "NumericSeries",
+    "NumericSimple",
+    "Or",
+    "Over",
+    "RecalcPersist",
+    "Sell",
+    "SellShort",
+    "SetBreakEven",
+    "SetBreakEven_pt",
+    "SetDollarTrailing",
+    "SetExitOnClose",
+    "SetPercentTrailing",
+    "SetPercentTrailing_pt",
+    "SetProfitTarget",
+    "SetProfitTarget_pt",
+    "SetStopContract",
+    "SetStopLoss",
+    "SetStopLoss_pt",
+    "SetStopPosition",
+    "SetStopShare",
+    "SetTrailingStop_pt",
+    "Share",
+    "Shares",
+    "Short",
+    "Stop",
+    "String",
+    "StringArray",
+    "StringArrayRef",
+    "StringRef",
+    "StringSeries",
+    "StringSimple",
+    "switch",
+    "Then",
+    "To",
+    "Total",
+    "True",
+    "TrueFalse",
+    "TrueFalseArray",
+    "TrueFalseArrayRef",
+    "TrueFalseRef",
+    "TrueFalseSeries",
+    "TrueFalseSimple",
+    "Under",
+    "Var",
+    "Variable",
+    "Variables",
+    "Vars",
+    "While"
+  ],
+  "knownGaps": [
+    {
+      "name": "While",
+      "note": "not in PL2CS parser yet"
+    },
+    {
+      "name": "Break",
+      "note": "not in PL2CS parser yet"
+    },
+    {
+      "name": "switch",
+      "note": "not in PL2CS parser yet"
+    },
+    {
+      "name": "case",
+      "note": "not in PL2CS parser yet"
+    },
+    {
+      "name": "SetProfitTarget",
+      "note": "identifier directive in CSharpGenerator.EmitDirective"
+    },
+    {
+      "name": "SetStopLoss",
+      "note": "identifier directive in CSharpGenerator.EmitDirective"
+    },
+    {
+      "name": "SetExitOnClose",
+      "note": "identifier directive in CSharpGenerator.EmitDirective"
+    },
+    {
+      "name": "SetProfitTarget_pt",
+      "note": "MultiCharts overload; use SetProfitTarget in PL2CS"
+    },
+    {
+      "name": "SetStopLoss_pt",
+      "note": "MultiCharts overload; use SetStopLoss in PL2CS"
+    },
+    {
+      "name": "SetTrailingStop_pt",
+      "note": "not implemented in PL2CS v1"
+    },
+    {
+      "name": "SetStopShare",
+      "note": "SetStopMode shares vs contracts in PL2CS"
+    },
+    {
+      "name": "#Return",
+      "note": "user-function return keyword in library .txt, not strategy lexer"
+    },
+    {
+      "name": "ReCalculate",
+      "note": "engine intrinsic, not strategy syntax"
+    },
+    {
+      "name": "RecalcPersist",
+      "note": "engine intrinsic"
+    },
+    {
+      "name": "VerifyLicense",
+      "note": "host environment"
+    },
+    {
+      "name": "CommandLine",
+      "note": "host environment"
+    },
+    {
+      "name": "SetFPCompareAccuracy",
+      "note": "floating-point mode; PL2CS uses IEEE double"
+    }
+  ]
+}

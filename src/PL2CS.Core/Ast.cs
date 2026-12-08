@@ -16,6 +16,9 @@ public sealed record AssignStmt(Expr Target, Expr Value, SourceSpan Span) : Stmt
 public sealed record IfStmt(Expr Condition, Stmt Then, Stmt? Else, SourceSpan Span) : Stmt(Span);
 public sealed record BlockStmt(List<Stmt> Body, SourceSpan Span) : Stmt(Span);
 public sealed record ForStmt(string Variable, Expr From, Expr To, bool Down, Stmt Body, SourceSpan Span) : Stmt(Span);
+public sealed record WhileStmt(Expr Condition, Stmt Body, SourceSpan Span) : Stmt(Span);
+public sealed record SwitchCase(IReadOnlyList<string> Labels, Stmt Body, SourceSpan Span);
+public sealed record SwitchStmt(IReadOnlyList<SwitchCase> Cases, Stmt? Default, SourceSpan Span) : Stmt(Span);
 public sealed record OnceStmt(Stmt Body, SourceSpan Span) : Stmt(Span);
 public sealed record AbortStmt(SourceSpan Span) : Stmt(Span);
 public sealed record ExprStmt(Expr Expr, SourceSpan Span) : Stmt(Span);

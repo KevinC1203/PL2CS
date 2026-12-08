@@ -38,6 +38,8 @@ public sealed class Instrument
     /// MultiCharts will not calculate until every series has this many bars.
     /// </summary>
     public int? SpecifiedMaxBarsBack { get; init; }
+    /// <summary>Returned by <c>GetUserName</c> in strategy code (MultiCharts account name).</summary>
+    public string UserName { get; init; } = "";
 }
 
 public sealed class Trade
@@ -241,6 +243,19 @@ public sealed partial class StrategyContext
         if (k > _exitBars.Count) return 0;
         return ElDate(_d1[_exitBars[^k]].Date);
     }
+
+    public double EntryDate(double n)
+    {
+        int k = Math.Max(0, (int)n);
+        if (k == 0 && _pos != 0)
+            return ElDate(_d1[_entryBar].Date);
+        if (k > 0 && k <= _closed.Count)
+            return ElDate(_closed[^k].EntryTime.Date);
+        return 0;
+    }
+
+    public string GetUserName() => _inst.UserName;
+    public string Symbol => _inst.Symbol;
 
     /// <summary>
     /// Last weekday of the current month, then <paramref name="daysAgo"/> weekdays earlier
@@ -986,6 +1001,19 @@ public abstract class StrategyBase : IStrategy
     protected double BarsSinceEntry() => Ctx.BarsSinceEntry();
     protected double BarsSinceExit(double n) => Ctx.BarsSinceExit(n);
     protected double ExitDate(double n) => Ctx.ExitDate(n);
+    protected double EntryDate(double n) => Ctx.EntryDate(n);
+    protected string GetUserName() => Ctx.GetUserName();
+    protected string Symbol => Ctx.Symbol;
+    protected void Plot1(double v, string name = "") { }
+    protected void Plot2(double v, string name = "") { }
+    protected void Plot3(double v, string name = "") { }
+    protected void Plot4(double v, string name = "") { }
+    protected void Plot(double v, string name = "") { }
+    protected double arw_new(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double arw_newself(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double tl_new(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double text_new(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double rectangle_new(params double[] _) => Ctx.LibHost.NewDrawingId();
     protected double LastTradingDate(double daysAgo) => Ctx.LastTradingDate(daysAgo);
     protected double LD(double daysAgo) => Ctx.LastTradingDate(daysAgo);
     protected double CloseD2(double daysAgo) => Ctx.CloseD2(daysAgo);

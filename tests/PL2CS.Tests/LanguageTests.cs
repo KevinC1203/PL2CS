@@ -137,6 +137,101 @@ public class LanguageTests
     }
 
     [Fact]
+    public void Entrydate_and_getusername_compile_and_run()
+    {
+        const string src = """
+            once begin
+            if getusername <> "test" and getusername <> "" then abort;
+            end;
+            if marketposition = 1 and date - entrydate > 0 then
+                sell("Out") this bar on close;
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "EntryMeta" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("EntryDate(0)", compiled.CSharp);
+        Assert.Contains("GetUserName()", compiled.CSharp);
+
+        var bars = new[]
+        {
+            new Bar(new DateTime(2024, 1, 2, 9, 0, 0), 10, 11, 9, 10, 1),
+            new Bar(new DateTime(2024, 1, 3, 9, 0, 0), 10, 12, 9, 11, 1),
+            new Bar(new DateTime(2024, 1, 4, 9, 0, 0), 11, 12, 10, 11.5, 1),
+        };
+        var inst = new Instrument { TickSize = 1, PointValue = 1, UserName = "test" };
+        _ = compiled.Run(inst, bars);
+    }
+
+    [Fact]
+    public void SetExitOnClose_and_limit_entry_from_CHM_order_grammar_compile()
+    {
+        const string src = """
+            [IntrabarOrderGeneration = FALSE];
+            inputs: len(5);
+            variables: stopPx(0);
+            if close > close[1] then
+                buy("L") 1 share next bar at close limit;
+            SetExitOnClose;
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "ChmOrders" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("SetExitOnClose();", compiled.CSharp);
+        Assert.Contains("OrderPriceKind.Limit", compiled.CSharp);
+    }
+
+    [Fact]
+    public void Parser_reads_switch_symbol_block()
+    {
+        var diag = new DiagnosticBag();
+        const string src = """
+            vars: x(0);
+            switch symbol begin
+            Case "A": x = 1;
+            end;
+            """;
+        var program = new Parser(new Lexer(src, diag).Lex(), diag).ParseProgram();
+        Assert.False(diag.HasErrors, string.Join("\n", diag.Items));
+        Assert.Contains(program.Body, s => s is SwitchStmt);
+    }
+
+    [Fact]
+    public void While_and_switch_symbol_transpile()
+    {
+        const string src = """
+            vars: n(0);
+            switch symbol begin
+            Case "A","B":
+            n = 1;
+            Default:
+            n = 2;
+            end;
+            while n < 3 begin
+            n = n + 1;
+            end;
+            """;
+        var compiled = PowerLanguageCompiler.Compile(src, new CompileOptions { ClassName = "WhileSwitch" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("switch (Ctx.Symbol)", compiled.CSharp);
+        Assert.Contains("while (", compiled.CSharp);
+        Assert.Contains("case \"A\":", compiled.CSharp);
+    }
+
+    [Fact]
+    public void GetAppInfo_and_plot_stubs_compile()
+    {
+        const string src = """
+            vars: x(0);
+            x = getappinfo(ailowestdispvalue);
+            Plot1(close, "c");
+            if x = 0 then arw_new(0, 0, 0, 0);
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "Stubs" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("GetAppInfo", compiled.CSharp);
+        Assert.Contains("Plot1", compiled.CSharp);
+        Assert.Contains("arw_new", compiled.CSharp);
+    }
+
+    [Fact]
     public void Ir_export_contains_the_order()
     {
         var compiled = PowerLanguageCompiler.Compile(

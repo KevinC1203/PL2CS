@@ -303,12 +303,23 @@ public class FunctionGoldenTests
             ["exitstoday"] = 1, ["positionprofit"] = 1, ["openpositionprofit"] = -1, ["abs"] = 1, ["intportion"] = 1,
             ["summation"] = 2, ["xaverage"] = 2, ["truerange"] = -1, ["marketposition"] = -1, ["entryprice"] = 1,
             ["currentbar"] = -1, ["currentdate"] = -1, ["bollingerband"] = 3, ["absvalue"] = 1, ["totaltrades"] = -1,
-            ["barssinceentry"] = -1, ["barssinceexit"] = 1, ["entriestoday"] = 1, ["exitdate"] = 1, ["currentcontracts"] = -1,
+            ["barssinceentry"] = -1, ["barssinceexit"] = 1, ["entriestoday"] = 1,
+            ["exitdate"] = 1, ["entrydate"] = -1, ["getusername"] = -1, ["currentcontracts"] = -1,
             ["bigpointvalue"] = -1, ["pricescale"] = -1, ["minmove"] = -1, ["highd2"] = 1, ["lowd2"] = 1, ["opend2"] = 1,
             ["ld"] = 1, ["ltd"] = 1, ["ifflogic"] = 3,
+            ["getappinfo"] = 1, ["plot1"] = 2, ["plot2"] = 2, ["plot3"] = 2, ["plot4"] = 2, ["plot"] = 2,
+            ["print"] = 1, ["alert"] = 1, ["arw_new"] = 4, ["arw_newself"] = 4, ["tl_new"] = 4,
+            ["text_new"] = 4, ["rectangle_new"] = 4, ["setcustomfitnessvalue"] = 1,
+            ["aiapplicationtype"] = -1, ["airealtimecalc"] = -1, ["aioptimizing"] = -1,
+            ["aihighestdispvalue"] = -1, ["ailowestdispvalue"] = -1, ["airightdispdatetime"] = -1,
+            ["aileftdispdatetime"] = -1, ["aiplatform"] = -1, ["aibacktesting"] = -1, ["aistrategyauto"] = -1,
+            ["aiintrabarorder"] = -1, ["aimacroenabled"] = -1, ["aispacetoright"] = -1, ["aibarspacing"] = -1,
         };
         var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { "setstoploss", "setprofittarget", "setstopposition", "setstopcontract", "setexitonclose", "ohlcperiodsago", "ohlcperiodsago2" };
+        { "setstoploss", "setprofittarget", "setstopposition", "setstopcontract", "setexitonclose",
+            "ohlcperiodsago", "ohlcperiodsago2", "getusername",
+            "plot1", "plot2", "plot3", "plot4", "plot", "print", "alert",
+            "arw_new", "arw_newself", "tl_new", "text_new", "rectangle_new", "setcustomfitnessvalue" };
         var lines = new List<string> { "vars: z0(0), z1(0), z2(0), z3(0), z4(0), z5(0), z6(0);" };
         foreach (var name in Builtins.Names)
         {

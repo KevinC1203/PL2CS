@@ -36,6 +36,8 @@ public sealed class Parser
             return ParseDecls();
         if (Check(TokKind.If)) return ParseIf();
         if (Check(TokKind.For)) return ParseFor();
+        if (Check(TokKind.While)) return ParseWhile();
+        if (Check(TokKind.Switch)) return ParseSwitch();
         if (Check(TokKind.Once)) return ParseOnce();
         if (Check(TokKind.Abort)) { var p = Advance(); return new AbortStmt(Span1(p)); }
         if (Check(TokKind.Begin)) return ParseBlock();
@@ -72,6 +74,15 @@ public sealed class Parser
             Expr? init = null;
             string? typeName = null;
             List<Expr>? dims = null;
+            if (kw.Kind == TokKind.Inputs && Check(TokKind.LBracket))
+            {
+                Advance();
+                if (!Check(TokKind.RBracket))
+                {
+                    ParseExpr();
+                }
+                Expect(TokKind.RBracket, "']' after an input array template");
+            }
             if (kw.Kind == TokKind.Arrays && Check(TokKind.LBracket))
             {
                 Advance();
@@ -138,6 +149,83 @@ public sealed class Parser
         var kw = Advance();
         var body = Check(TokKind.Begin) ? ParseBlock() : ParseStmt();
         return new OnceStmt(body, new SourceSpan(kw.Pos, Peek.Pos));
+    }
+
+    private Stmt ParseWhile()
+    {
+        var kw = Advance();
+        var cond = ParseExpr();
+        Stmt body = Check(TokKind.Begin) ? ParseBlock() : ParseStmt();
+        return new WhileStmt(cond, body, new SourceSpan(kw.Pos, Peek.Pos));
+    }
+
+    private Stmt ParseSwitch()
+    {
+        var kw = Advance();
+        Expect(TokKind.Symbol, "'symbol' after 'switch'");
+        Expect(TokKind.Begin, "'begin' after 'switch symbol'");
+        var cases = new List<SwitchCase>();
+        Stmt? def = null;
+        while (!Check(TokKind.End) && !Check(TokKind.Eof))
+        {
+            if (Check(TokKind.Semi)) { Advance(); continue; }
+            if (Check(TokKind.Case))
+            {
+                var caseKw = Advance();
+                var labels = new List<string>();
+                while (!Check(TokKind.Colon) && !Check(TokKind.Eof))
+                {
+                    if (Check(TokKind.String))
+                        labels.Add(Advance().Text);
+                    else
+                    {
+                        _diag.Error("PL0111", "Expected a string label in 'case'.", Peek.Pos);
+                        Advance();
+                    }
+                    if (Check(TokKind.Comma)) Advance(); else break;
+                }
+                Expect(TokKind.Colon, "':' after case labels");
+                var body = ParseSwitchFragment();
+                cases.Add(new SwitchCase(labels, body, new SourceSpan(caseKw.Pos, Peek.Pos)));
+                continue;
+            }
+            if (Check(TokKind.Default))
+            {
+                var defKw = Advance();
+                Expect(TokKind.Colon, "':' after 'default'");
+                def = ParseSwitchFragment();
+                continue;
+            }
+            _diag.Error("PL0112", "Expected 'case' or 'default' inside switch.", Peek.Pos);
+            Advance();
+        }
+        var end = Expect(TokKind.End, "'end' to close switch");
+        return new SwitchStmt(cases, def, new SourceSpan(kw.Pos, end.Pos));
+    }
+
+    private Stmt ParseSwitchFragment()
+    {
+        var body = new List<Stmt>();
+        var start = Peek.Pos;
+        while (!Check(TokKind.Case) && !Check(TokKind.Default) && !Check(TokKind.End) && !Check(TokKind.Eof))
+        {
+            if (Check(TokKind.Semi)) { Advance(); continue; }
+            if (StartsAssignment())
+            {
+                var target = ParsePostfix();
+                Expect(TokKind.Eq, "'='");
+                var value = ParseExpr();
+                body.Add(new AssignStmt(target, value, new SourceSpan(target.Span.Start, Peek.Pos)));
+            }
+            else
+                body.Add(ParseStmt());
+            if (Check(TokKind.Semi)) Advance();
+        }
+        if (body.Count == 0)
+            return new EmptyStmt(new SourceSpan(start, Peek.Pos));
+        if (body.Count == 1)
+            return body[0];
+        return new BlockStmt(body, new SourceSpan(start, Peek.Pos));
     }
 
     private BlockStmt ParseBlock()
