@@ -410,7 +410,8 @@ public static class PowerLanguageCompiler
     {
         return name.ToLowerInvariant() is "c" or "close" or "o" or "open" or "h" or "high" or "l" or "low"
             or "v" or "volume" or "d" or "date" or "t" or "time" or "currentbar" or "currentdate"
-            or "marketposition" or "entryprice" or "openpositionprofit";
+            or "marketposition" or "entryprice" or "entrydate" or "exitdate" or "openpositionprofit"
+            or "getusername";
     }
 
     private static double Const(Expr? e) => e switch

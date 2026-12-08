@@ -137,6 +137,31 @@ public class LanguageTests
     }
 
     [Fact]
+    public void Entrydate_and_getusername_compile_and_run()
+    {
+        const string src = """
+            once begin
+            if getusername <> "test" and getusername <> "" then abort;
+            end;
+            if marketposition = 1 and date - entrydate > 0 then
+                sell("Out") this bar on close;
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "EntryMeta" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("EntryDate(0)", compiled.CSharp);
+        Assert.Contains("GetUserName()", compiled.CSharp);
+
+        var bars = new[]
+        {
+            new Bar(new DateTime(2024, 1, 2, 9, 0, 0), 10, 11, 9, 10, 1),
+            new Bar(new DateTime(2024, 1, 3, 9, 0, 0), 10, 12, 9, 11, 1),
+            new Bar(new DateTime(2024, 1, 4, 9, 0, 0), 11, 12, 10, 11.5, 1),
+        };
+        var inst = new Instrument { TickSize = 1, PointValue = 1, UserName = "test" };
+        _ = compiled.Run(inst, bars);
+    }
+
+    [Fact]
     public void SetExitOnClose_and_limit_entry_from_CHM_order_grammar_compile()
     {
         const string src = """

@@ -58,6 +58,24 @@ session.Complete();
 
 See [live-interface.md](live-interface.md) and `schemas/live-interface.v1.json` for `Initialize` config, intent shapes, `OnFill`, and `Reconcile`.
 
+## MultiCharts `.pla` files
+
+A `.pla` file is UTF-16 XML; the PowerLanguage body is base64 in `GraphNode/NodeText`. Metadata (`StudyProperties.BarRefValue`, `UpdateOnEveryTick`, signal prefix on `data first="s_…"`) is **not** injected into the script. Lines like `{ CL:60min … }` at the top of exported text are `{…}` **comments** in PL2CS and are ignored at compile time—map timeframe and position limits from `.pla` metadata or host settings.
+
+Extract and compile:
+
+```bash
+dotnet run --project src/PL2CS.Cli -- extract-pla study.pla -o study.el --meta study.meta.json
+# or: python3 tools/plaimport/plaimport.py study.pla -o study.el
+dotnet run --project src/PL2CS.Cli -- transpile study.pla -o /tmp/Strategy.cs
+```
+
+API: [`PlaStudyFile`](../src/PL2CS.Core/PlaStudyFile.cs). Password-protected `.pla` (`IsProtectedByPassword="1"`) is not supported yet.
+
+### Daily OHLC depth (`OpenD` / `CloseD` / `opend` / `closed`)
+
+`OpenD`, `CloseD`, `HighD`, and `LowD` on Data1 use an internal **51-bar daily ring** (`periodsAgo` ≤ 50). `OpenD2` / `CloseD2` allow up to **300** days. A loop that calls `opend(count)` for `count` up to 100 (for example `TR_LEN=100`) will not match MultiCharts if MC reads deeper history unless you use Data2, shorten the loop, or extend the engine in a future change.
+
 ## CLI (smoke test)
 
 From the repository root:
@@ -67,6 +85,8 @@ dotnet run --project src/PL2CS.Cli -- transpile examples/ema_cross.el -o /tmp/Em
 dotnet run --project src/PL2CS.Cli -- backtest examples/ema_cross.el --data /path/to/bars.csv
 dotnet run --project src/PL2CS.Cli -- live-replay examples/ema_cross.el --data /path/to/bars.csv
 ```
+
+Strategy builtins used by imported studies include `entrydate` / `EntryDate(n)`, `exitdate`, and `GetUserName` (set `Instrument.UserName` for backtests).
 
 ## Algo_Trader integration
 

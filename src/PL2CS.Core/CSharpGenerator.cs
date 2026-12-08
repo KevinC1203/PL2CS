@@ -404,6 +404,9 @@ public sealed class CSharpGenerator
             "marketposition" => "MarketPosition",
             "openpositionprofit" => "OpenPositionProfit",
             "entryprice" => "EntryPrice(0)",
+            "entrydate" => "EntryDate(0)",
+            "exitdate" => "ExitDate(1)",
+            "getusername" => "GetUserName()",
             "currentcontracts" => "CurrentContracts",
             "bigpointvalue" => "BigPointValue",
             "pricescale" => "PriceScale",
@@ -487,6 +490,8 @@ public sealed class CSharpGenerator
             "barssinceentry" => "BarsSinceEntry",
             "barssinceexit" => "BarsSinceExit",
             "exitdate" => "ExitDate",
+            "entrydate" => "EntryDate",
+            "getusername" => "GetUserName",
             "ld" or "ltd" => "LastTradingDate",
             "closed2" => "CloseD2",
             _ => null

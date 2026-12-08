@@ -16,6 +16,7 @@ Everything numeric is `double`. Unsupported syntax and unknown functions are dia
 | `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library, the live session |
 | `docs/` | `architecture.md` (engine), `strategy-import.md` (.el → compile → run), `library.md` (routing, backtest defaults, regeneration), `live-interface.md` (incremental session) |
 | `tools/chmref` | Index a local `PowerLanguage.chm` for keyword/function coverage (not shipped in repo) |
+| `tools/plaimport` | Extract PowerLanguage from MultiCharts `.pla` (see `pl2cs extract-pla`) |
 | `schemas/powerlanguage-chm-*.json` | Committed CHM metadata snapshot for CI (no manual prose) |
 | `schemas/live-interface.v1.json` | Shared live-trading JSON contract |
 | `tools/libgen` | `libgen.py` rewrites the generated library from a local MultiCharts export. The export is not in this repo. |

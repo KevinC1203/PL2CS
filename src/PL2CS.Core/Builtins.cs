@@ -98,6 +98,7 @@ public static class Builtins
         ["year"] = new("Year", "N", []),
         ["dayofmonth"] = new("DayOfMonth", "N", []),
         ["dayofweek"] = new("DayOfWeek", "N", []),
+        ["getusername"] = new("GetUserName", "", [], 0, true),
     };
 
     /// <summary>Built-ins with a dedicated code path in the generator (verified against the MC samples).</summary>
@@ -115,7 +116,7 @@ public static class Builtins
         "setstoploss", "setprofittarget", "setstopposition", "setstopcontract", "setexitonclose",
         "bollingerband", "absvalue", "intportion",
         "totaltrades", "barssinceentry", "barssinceexit", "entriestoday", "entriesToday",
-        "exitdate", "currentcontracts", "bigpointvalue", "pricescale", "minmove",
+        "exitdate", "entrydate", "getusername", "currentcontracts", "bigpointvalue", "pricescale", "minmove",
         "highd2", "lowd2", "opend2", "ld", "ltd", "ifflogic",
         "openpositionprofit",
     };

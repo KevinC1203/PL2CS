@@ -1,10 +1,12 @@
+using PL2CS.Core;
 using PL2CS.Runtime;
 
 if (args.Length == 0)
 {
     Console.WriteLine("""
-        pl2cs transpile <file.el> -o <out.cs> [--ir <out.json>] [--name Class]
-        pl2cs backtest <file.el> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 1] [--maxbarsback N] [--trades out.csv]
+        pl2cs extract-pla <file.pla> -o <out.el> [--meta <meta.json>]
+        pl2cs transpile <file.el|file.pla> -o <out.cs> [--ir <out.json>] [--name Class]
+        pl2cs backtest <file.el|file.pla> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 1] [--maxbarsback N] [--trades out.csv]
         pl2cs golden <golden_export.el> --data <bars.txt> --mc <golden.csv> --maxbarsback N [--data2 <bars.txt>]
         pl2cs live-replay <file.el> --data <bars.csv> [--data2 <bars.csv>] [--mode BarClose|Tick] [--stop-mode Local|Broker] [--tick 1] [--point 1] [--offset +00:00] [--timezone IANA]
         """);
@@ -16,6 +18,7 @@ try
 {
     return cmd switch
     {
+        "extract-pla" => ExtractPla(args),
         "transpile" => Transpile(args),
         "backtest" => Backtest(args),
         "golden" => Golden(args),
@@ -62,7 +65,7 @@ static int LiveReplay(string[] args)
     int? maxBarsBack = Opt(args, "--maxbarsback") is string mbb
         ? int.Parse(mbb, System.Globalization.CultureInfo.InvariantCulture)
         : null;
-    var compiled = new RoslynPowerLanguageCompiler().Compile(File.ReadAllText(file), new CompileRequest
+    var compiled = new RoslynPowerLanguageCompiler().Compile(ReadStudySource(file), new CompileRequest
     {
         ClassName = Path.GetFileNameWithoutExtension(file)
     });
@@ -175,13 +178,42 @@ static IEnumerable<(DateTime Time, double Price, double Volume)> PathTicks(Bar b
     }
 }
 
+static int ExtractPla(string[] args)
+{
+    var file = Need(args, 1);
+    var outPath = Opt(args, "-o") ?? Path.ChangeExtension(file, ".el");
+    var metaPath = Opt(args, "--meta");
+    var src = PlaStudyFile.ReadPowerLanguageSource(file);
+    File.WriteAllText(outPath, src);
+    Console.WriteLine($"Wrote {outPath}");
+    if (metaPath != null)
+    {
+        var m = PlaStudyFile.ReadMetadata(file);
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            signalPrefix = m.SignalPrefix,
+            barRefValue = m.BarRefValue,
+            updateOnEveryTick = m.UpdateOnEveryTick,
+            isPasswordProtected = m.IsPasswordProtected
+        }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(metaPath, json + Environment.NewLine);
+        Console.WriteLine($"Wrote {metaPath}");
+    }
+    return 0;
+}
+
+static string ReadStudySource(string file) =>
+    file.EndsWith(".pla", StringComparison.OrdinalIgnoreCase)
+        ? PlaStudyFile.ReadPowerLanguageSource(file)
+        : File.ReadAllText(file);
+
 static int Transpile(string[] args)
 {
     var file = Need(args, 1);
     var outPath = Opt(args, "-o") ?? Path.ChangeExtension(file, ".cs");
     var ir = Opt(args, "--ir");
     var name = Opt(args, "--name");
-    var src = File.ReadAllText(file);
+    var src = ReadStudySource(file);
     var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest
     {
         ClassName = name ?? Path.GetFileNameWithoutExtension(file),
@@ -210,7 +242,7 @@ static int Backtest(string[] args)
     int? maxBarsBack = Opt(args, "--maxbarsback") is string mbb
         ? int.Parse(mbb, System.Globalization.CultureInfo.InvariantCulture)
         : null;
-    var compiled = new RoslynPowerLanguageCompiler().Compile(File.ReadAllText(file), new CompileRequest
+    var compiled = new RoslynPowerLanguageCompiler().Compile(ReadStudySource(file), new CompileRequest
     {
         ClassName = Path.GetFileNameWithoutExtension(file)
     });
