@@ -137,6 +137,23 @@ public class LanguageTests
     }
 
     [Fact]
+    public void SetExitOnClose_and_limit_entry_from_CHM_order_grammar_compile()
+    {
+        const string src = """
+            [IntrabarOrderGeneration = FALSE];
+            inputs: len(5);
+            variables: stopPx(0);
+            if close > close[1] then
+                buy("L") 1 share next bar at close limit;
+            SetExitOnClose;
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "ChmOrders" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("SetExitOnClose();", compiled.CSharp);
+        Assert.Contains("OrderPriceKind.Limit", compiled.CSharp);
+    }
+
+    [Fact]
     public void Ir_export_contains_the_order()
     {
         var compiled = PowerLanguageCompiler.Compile(

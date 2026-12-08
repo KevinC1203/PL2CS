@@ -10,7 +10,7 @@ PL2CS.Runtime  →  Core, Roslyn
 PL2CS.Cli, PL2CS.Tests
 ```
 
-Algo_Trader should take `IStrategy` and `IPowerLanguageCompiler` from `PL2CS.Runtime`. The runtime does not reference a broker API. `StrategyContext.Submit` is the order port; `BacktestEngine` is the historical fill simulator that implements the MultiCharts rules below. A live adapter can host the same `StrategyBase` and translate `Submit` itself.
+Algo_Trader should take `IStrategy` and `IPowerLanguageCompiler` from `PL2CS.Runtime`. The runtime does not reference a broker API. `StrategyContext.Submit` is the order port; `BacktestEngine` is the historical fill simulator that implements the MultiCharts rules below. A live adapter can host the same `StrategyBase` and translate `Submit` itself. For loading a `.el` file, compiling, and running backtest or live replay, see [strategy-import.md](strategy-import.md).
 
 ## Pipeline
 
