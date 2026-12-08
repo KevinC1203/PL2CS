@@ -12,9 +12,9 @@ Everything numeric is `double`. Unsupported syntax and unknown functions are dia
 | --- | --- |
 | `src/PL2CS.Core` | Lexer, recursive-descent parser, typed AST, semantic checks, C# generator, JSON IR. `LibraryManifest.g.cs` lists the 522 MultiCharts function names. |
 | `src/PL2CS.Runtime` | Event-driven bar engine, MultiCharts fill simulator, `IStrategy` / `IPowerLanguageCompiler`. `Lib/` is the series-function engine; `Lib/Generated` is one class per function; `Lib/library.json` is the same list with input modes. |
-| `src/PL2CS.Cli` | `pl2cs transpile`, `pl2cs backtest`, `pl2cs golden`, `pl2cs live-replay` |
-| `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library, the live session |
-| `docs/` | `architecture.md` (engine), `strategy-import.md` (.el → compile → run), `library.md` (routing, backtest defaults, regeneration), `live-interface.md` (incremental session) |
+| `src/PL2CS.Cli` | `pl2cs transpile`, `extract-pla`, `transpile-bundle`, `backtest-bundle`, `backtest`, `golden`, `live-replay` |
+| `tests/PL2CS.Tests` | xUnit: language, Roslyn compile, fill rules, the function library, the live session, optional `.pla` bundle smoke (`KvPlaBundleTests`) |
+| `docs/` | `architecture.md` (engine), `strategy-import.md` (.el / `.pla` → compile → run), `library.md` (routing, backtest defaults, regeneration), `live-interface.md` (incremental session) |
 | `tools/chmref` | Index a local `PowerLanguage.chm` for keyword/function coverage (not shipped in repo) |
 | `tools/plaimport` | Extract PowerLanguage from MultiCharts `.pla` (see `pl2cs extract-pla`) |
 | `schemas/powerlanguage-chm-*.json` | Committed CHM metadata snapshot for CI (no manual prose) |
@@ -35,6 +35,23 @@ dotnet run --project src/PL2CS.Cli -- golden tools/golden/golden_export.el --dat
 dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --mode BarClose
 dotnet test PL2CS.slnx -c Release
 ```
+
+### MultiCharts `.pla` (single study or bundle)
+
+A `.pla` file is UTF-16 XML; PowerLanguage lives in base64 `GraphNode/NodeText`. Extract one study or every `GraphNode` (`f_*` functions, `i_*` indicators, `sa_*` signals), then compile a signal with all bundle functions linked as libraries:
+
+```bash
+dotnet run --project src/PL2CS.Cli -- extract-pla study.pla -o study.el --meta study.meta.json
+dotnet run --project src/PL2CS.Cli -- extract-pla pack.pla --all -o /tmp/bundle
+dotnet run --project src/PL2CS.Cli -- transpile-bundle pack.pla --signal sa_MySignal_60M -o out/Signal.cs
+dotnet run --project src/PL2CS.Cli -- backtest-bundle pack.pla --signal sa_MySignal_60M --data bars.csv --maxbarsback 100
+# optional extra .el libraries on a plain strategy:
+dotnet run --project src/PL2CS.Cli -- transpile strategy.el --lib helper.el -o out/Strategy.cs
+```
+
+Python helper: `tools/plaimport/plaimport.py` (`-o` or `--all -o <dir>`). Details, APIs (`PlaStudyFile`, `PlaBundleCompile`), password-protected exports, and drawing / `getappinfo` stubs are in [docs/strategy-import.md](docs/strategy-import.md).
+
+The compiler also supports `while`, `switch symbol` / `case` / `default`, and user-defined functions with `arrays:` locals and ref / array-ref parameters when inlined from bundle libraries.
 
 From another project:
 

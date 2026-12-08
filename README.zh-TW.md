@@ -12,9 +12,12 @@ PowerLanguage / EasyLanguage → C# 轉譯器、逐 bar 的執行期，以及 Mu
 | --- | --- |
 | `src/PL2CS.Core` | 詞法分析、遞迴下降剖析器、有型別的 AST、語意檢查、C# 產生器、JSON IR。`LibraryManifest.g.cs` 列出 522 個 MultiCharts 函式名稱。 |
 | `src/PL2CS.Runtime` | 事件驅動的 bar 引擎、MultiCharts 成交模擬、`IStrategy` / `IPowerLanguageCompiler`。`Lib/` 是序列函式引擎；`Lib/Generated` 每個函式一個類別；`Lib/library.json` 是同一份清單，並帶有參數模式。 |
-| `src/PL2CS.Cli` | `pl2cs transpile`、`pl2cs backtest`、`pl2cs golden`、`pl2cs live-replay` |
-| `tests/PL2CS.Tests` | xUnit：語言、Roslyn 編譯、成交規則、函式庫、即時工作階段 |
-| `docs/` | `architecture.md`（引擎）、`library.md`（路由、回測預設值、重新產生）、`live-interface.md`（增量工作階段） |
+| `src/PL2CS.Cli` | `pl2cs transpile`、`extract-pla`、`transpile-bundle`、`backtest-bundle`、`pl2cs backtest`、`pl2cs golden`、`pl2cs live-replay` |
+| `tests/PL2CS.Tests` | xUnit：語言、Roslyn 編譯、成交規則、函式庫、即時工作階段；可選 `.pla` 套件煙霧測試（`KvPlaBundleTests`） |
+| `docs/` | `architecture.md`（引擎）、`strategy-import.md`（`.el` / `.pla` → 編譯 → 執行）、`library.md`（路由、回測預設值、重新產生）、`live-interface.md`（增量工作階段） |
+| `tools/chmref` | 索引本機 `PowerLanguage.chm`，對照關鍵字／函式覆蓋（repo 不含 CHM 本體） |
+| `tools/plaimport` | 從 MultiCharts `.pla` 抽出 PowerLanguage（見 `pl2cs extract-pla`） |
+| `schemas/powerlanguage-chm-*.json` | 已提交的 CHM 中繼資料快照（供 CI；非手冊全文） |
 | `schemas/live-interface.v1.json` | 共用的即時交易 JSON 契約 |
 | `tools/libgen` | `libgen.py` 依本機的 MultiCharts 匯出重寫產生出來的函式庫。該匯出不在這個 repo。 |
 | `tools/golden` | `golden_export.el`，供 `pl2cs golden` 對照的 MultiCharts 指標 |
@@ -32,6 +35,23 @@ dotnet run --project src/PL2CS.Cli -- golden tools/golden/golden_export.el --dat
 dotnet run --project src/PL2CS.Cli -- live-replay strategy.el --data bars.csv --mode BarClose
 dotnet test PL2CS.slnx -c Release
 ```
+
+### MultiCharts `.pla`（單一 study 或整套套件）
+
+`.pla` 為 UTF-16 XML；PowerLanguage 在 base64 的 `GraphNode/NodeText` 裡。可抽出單一 study，或一次抽出所有 `GraphNode`（`f_*` 函式、`i_*` 指標、`sa_*` 訊號），再以 bundle 內全部函式當 library 編譯某一個訊號：
+
+```bash
+dotnet run --project src/PL2CS.Cli -- extract-pla study.pla -o study.el --meta study.meta.json
+dotnet run --project src/PL2CS.Cli -- extract-pla pack.pla --all -o /tmp/bundle
+dotnet run --project src/PL2CS.Cli -- transpile-bundle pack.pla --signal sa_MySignal_60M -o out/Signal.cs
+dotnet run --project src/PL2CS.Cli -- backtest-bundle pack.pla --signal sa_MySignal_60M --data bars.csv --maxbarsback 100
+# 一般 .el 策略可重複指定額外 library：
+dotnet run --project src/PL2CS.Cli -- transpile strategy.el --lib helper.el -o out/Strategy.cs
+```
+
+Python 輔助：`tools/plaimport/plaimport.py`（`-o` 或 `--all -o <dir>`）。API（`PlaStudyFile`、`PlaBundleCompile`）、密碼保護匯出、繪圖／`getappinfo` stub 等細節見 [docs/strategy-import.md](docs/strategy-import.md)。
+
+編譯器另支援 `while`、`switch symbol` / `case` / `default`，以及從 bundle library 內嵌時的 user function（含 `arrays:` 區域變數與 ref／array-ref 參數）。
 
 從另一個專案：
 
