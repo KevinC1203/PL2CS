@@ -408,7 +408,8 @@ public static class PowerLanguageCompiler
                     Field = Safe(v.Name),
                     Init = Const(v.Init),
                     InputType = v.TypeName,
-                    IsInput = input
+                    IsInput = input,
+                    Dims = v.Dims,
                 };
                 if (input) inputs.Add(sym); else locals.Add(sym);
             }

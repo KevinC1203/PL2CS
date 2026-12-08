@@ -34,12 +34,7 @@ public class KvPlaBundleTests
         var comp = PlaBundleCompile.CompileSignal(bundle, signalId);
         Assert.True(comp.Success, string.Join("\n", comp.Diagnostics));
         var compiled = new RoslynPowerLanguageCompiler().CompileFromCompilation(comp);
-        if (!compiled.Success)
-        {
-            // Proprietary session/array-ref helpers (e.g. GetQuoteSession) may still fail Roslyn emit;
-            // PL analysis and bundle wiring are validated above.
-            return;
-        }
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
 
         var bars = SyntheticBars(110);
         var inst = new Instrument
