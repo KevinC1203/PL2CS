@@ -179,6 +179,59 @@ public class LanguageTests
     }
 
     [Fact]
+    public void Parser_reads_switch_symbol_block()
+    {
+        var diag = new DiagnosticBag();
+        const string src = """
+            vars: x(0);
+            switch symbol begin
+            Case "A": x = 1;
+            end;
+            """;
+        var program = new Parser(new Lexer(src, diag).Lex(), diag).ParseProgram();
+        Assert.False(diag.HasErrors, string.Join("\n", diag.Items));
+        Assert.Contains(program.Body, s => s is SwitchStmt);
+    }
+
+    [Fact]
+    public void While_and_switch_symbol_transpile()
+    {
+        const string src = """
+            vars: n(0);
+            switch symbol begin
+            Case "A","B":
+            n = 1;
+            Default:
+            n = 2;
+            end;
+            while n < 3 begin
+            n = n + 1;
+            end;
+            """;
+        var compiled = PowerLanguageCompiler.Compile(src, new CompileOptions { ClassName = "WhileSwitch" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("switch (Ctx.Symbol)", compiled.CSharp);
+        Assert.Contains("while (", compiled.CSharp);
+        Assert.Contains("case \"A\":", compiled.CSharp);
+    }
+
+    [Fact]
+    public void GetAppInfo_and_plot_stubs_compile()
+    {
+        const string src = """
+            vars: x(0);
+            x = getappinfo(ailowestdispvalue);
+            Plot1(close, "c");
+            if x = 0 then arw_new(0, 0, 0, 0);
+            """;
+        var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest { ClassName = "Stubs" });
+        Assert.True(compiled.Success, string.Join("\n", compiled.Diagnostics));
+        Assert.Contains("GetAppInfo", compiled.CSharp);
+        Assert.Contains("Plot1", compiled.CSharp);
+        Assert.Contains("arw_new", compiled.CSharp);
+    }
+
+    [Fact]
     public void Ir_export_contains_the_order()
     {
         var compiled = PowerLanguageCompiler.Compile(

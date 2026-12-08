@@ -21,6 +21,16 @@ public class PlaStudyFileTests
     }
 
     [Fact]
+    public void ReadBundle_lists_every_graphnode()
+    {
+        var pla = RepoFile("tests/fixtures/minimal_sample.pla");
+        var bundle = PlaStudyFile.ReadBundle(pla);
+        Assert.Single(bundle.Studies);
+        Assert.Equal(PlaStudyKind.Signal, bundle.Studies[0].Kind);
+        Assert.Equal("s_Sample", bundle.Studies[0].Id);
+    }
+
+    [Fact]
     public void Minimal_fixture_pla_matches_embedded_el()
     {
         var pla = RepoFile("tests/fixtures/minimal_sample.pla");

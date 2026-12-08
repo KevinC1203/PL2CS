@@ -119,6 +119,13 @@ public static class Builtins
         "exitdate", "entrydate", "getusername", "currentcontracts", "bigpointvalue", "pricescale", "minmove",
         "highd2", "lowd2", "opend2", "ld", "ltd", "ifflogic",
         "openpositionprofit",
+        "getappinfo",
+        "plot1", "plot2", "plot3", "plot4", "plot", "print", "alert",
+        "arw_new", "arw_newself", "tl_new", "text_new", "rectangle_new",
+        "setcustomfitnessvalue",
+        "aiapplicationtype", "airealtimecalc", "aioptimizing", "aihighestdispvalue", "ailowestdispvalue",
+        "airightdispdatetime", "aileftdispdatetime", "aiplatform", "aibacktesting", "aistrategyauto",
+        "aiintrabarorder", "aimacroenabled", "aispacetoright", "aibarspacing",
     };
 
     /// <summary>Every name the analyzer accepts as a built-in. Each one has an implementation.</summary>
@@ -130,6 +137,10 @@ public static class Builtins
         foreach (var k in Sigs.Keys) set.Add(k);
         return set;
     }
+
+    public static bool IsStubBuiltin(string name) =>
+        StrategyStubs.IsGetAppInfo(name) || StrategyStubs.IsVoidCall(name)
+        || StrategyStubs.IsDrawingIdCall(name) || StrategyStubs.IsAppInfoCode(name);
 
     /// <summary>Argument index that is a price series, or -1.</summary>
     public static int SeriesArg(string name) => name.ToLowerInvariant() switch

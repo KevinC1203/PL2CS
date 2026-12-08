@@ -59,6 +59,14 @@ public sealed class RoslynPowerLanguageCompiler : IPowerLanguageCompiler
             LibrarySources = request.LibrarySources,
             PreferGeneratedLibrary = request.PreferGeneratedLibrary
         });
+        return Finish(comp);
+    }
+
+    /// <summary>Roslyn-emit a completed <see cref="Compilation"/> (for example from <see cref="PlaBundleCompile"/>).</summary>
+    public CompiledStrategy CompileFromCompilation(Core.Compilation comp) => Finish(comp);
+
+    private CompiledStrategy Finish(Core.Compilation comp)
+    {
         Func<StrategyContext, StrategyBase> factory = _ =>
             throw new InvalidOperationException("Compilation failed.");
         if (comp.Success)

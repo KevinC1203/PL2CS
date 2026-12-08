@@ -49,15 +49,20 @@ public static class PowerLanguageCompiler
 
         var functions = new List<UserFunction>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var lib in StandardLibrary.Sources.Concat(options.LibrarySources))
+        void LoadLib(string lib, string? forcedName)
         {
             var ld = new DiagnosticBag();
             var lp = new Parser(new Lexer(lib, ld).Lex(), ld).ParseProgram();
             foreach (var d in ld.Items) diag.Error(d.Code, d.Message, d.Position);
-            // A MultiCharts library name always resolves to the built-in library, so a project
-            // .el file with the same name is not used (it would be a legacy duplicate).
-            if (TryAsFunction(lp, out var fn) && !LibraryManifest.Contains(fn.Name) && seen.Add(fn.Name))
+            if (TryAsFunction(lp, out var fn, forcedName) && !LibraryManifest.Contains(fn.Name) && seen.Add(fn.Name))
                 functions.Add(fn);
+        }
+        foreach (var lib in StandardLibrary.Sources)
+            LoadLib(lib, null);
+        for (int ui = 0; ui < options.LibrarySources.Count; ui++)
+        {
+            var forced = ui < options.LibraryFunctionNames.Count ? options.LibraryFunctionNames[ui] : null;
+            LoadLib(options.LibrarySources[ui], forced);
         }
 
         var symbols = new Dictionary<string, VarSymbol>(StringComparer.OrdinalIgnoreCase);
@@ -130,6 +135,13 @@ public static class PowerLanguageCompiler
             case ForStmt f:
                 CollectVarsStmt(f.Body, symbols, diag);
                 break;
+            case WhileStmt w:
+                CollectVarsStmt(w.Body, symbols, diag);
+                break;
+            case SwitchStmt sw:
+                foreach (var c in sw.Cases) CollectVarsStmt(c.Body, symbols, diag);
+                if (sw.Default != null) CollectVarsStmt(sw.Default, symbols, diag);
+                break;
             case OnceStmt o:
                 CollectVarsStmt(o.Body, symbols, diag);
                 break;
@@ -163,6 +175,13 @@ public static class PowerLanguageCompiler
                 CheckExpr(f.From, symbols, fns, diag);
                 CheckExpr(f.To, symbols, fns, diag);
                 CheckStmt(f.Body, symbols, fns, diag); break;
+            case WhileStmt w:
+                CheckExpr(w.Condition, symbols, fns, diag);
+                CheckStmt(w.Body, symbols, fns, diag); break;
+            case SwitchStmt sw:
+                foreach (var c in sw.Cases) CheckStmt(c.Body, symbols, fns, diag);
+                if (sw.Default != null) CheckStmt(sw.Default, symbols, fns, diag);
+                break;
             case OnceStmt o: CheckStmt(o.Body, symbols, fns, diag); break;
             case OrderStmt o:
                 if (o.Quantity != null) CheckExpr(o.Quantity, symbols, fns, diag);
@@ -189,7 +208,7 @@ public static class PowerLanguageCompiler
                                     $"Argument {i + 1} of '{le.Name}' is a numericref output and must be a variable.",
                                     n.Span.Start);
                 }
-                else if (!Builtins.Names.Contains(n.Name) && !LibraryManifest.Contains(n.Name)
+                else if (!Builtins.Names.Contains(n.Name) && !Builtins.IsStubBuiltin(n.Name) && !LibraryManifest.Contains(n.Name)
                     && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
                     diag.Error("PL0200",
                         $"Unsupported function '{n.Name}'. PL2CS reports this error instead of returning 0.",
@@ -222,7 +241,7 @@ public static class PowerLanguageCompiler
                 CheckExpr(c.Right, symbols, fns, diag); break;
             case NameExpr n:
                 if (!symbols.ContainsKey(n.Name) && !IsKnownName(n.Name) && !Builtins.IsValueName(n.Name)
-                    && !Builtins.Names.Contains(n.Name)
+                    && !Builtins.Names.Contains(n.Name) && !StrategyStubs.IsAppInfoCode(n.Name)
                     && !(LibraryManifest.TryGet(n.Name, out var le0) && le0.Inputs.Length == 0)
                     && fns.All(f => !f.Name.Equals(n.Name, StringComparison.OrdinalIgnoreCase)))
                     diag.Error("PL0300",
@@ -253,6 +272,11 @@ public static class PowerLanguageCompiler
                 if (i.Else != null) WalkStmt(i.Else, ref d1, ref d2); break;
             case BlockStmt b: foreach (var c in b.Body) WalkStmt(c, ref d1, ref d2); break;
             case ForStmt f: WalkExpr(f.From, ref d1, ref d2); WalkExpr(f.To, ref d1, ref d2); WalkStmt(f.Body, ref d1, ref d2); break;
+            case WhileStmt w: WalkExpr(w.Condition, ref d1, ref d2); WalkStmt(w.Body, ref d1, ref d2); break;
+            case SwitchStmt sw:
+                foreach (var c in sw.Cases) WalkStmt(c.Body, ref d1, ref d2);
+                if (sw.Default != null) WalkStmt(sw.Default, ref d1, ref d2);
+                break;
             case OnceStmt o: WalkStmt(o.Body, ref d1, ref d2); break;
             case OrderStmt o:
                 if (o.Price != null) WalkExpr(o.Price, ref d1, ref d2);
@@ -361,15 +385,14 @@ public static class PowerLanguageCompiler
         }
     }
 
-    private static bool TryAsFunction(ProgramSyntax p, out UserFunction fn)
+    private static bool TryAsFunction(ProgramSyntax p, out UserFunction fn, string? forcedName = null)
     {
         fn = null!;
         string? name = null;
         foreach (var s in p.Body)
-        {
-            if (s is AssignStmt a && a.Target is NameExpr n && !Builtins.IsValueName(n.Name) && !IsDeclared(p, n.Name))
-                name = n.Name;
-        }
+            WalkReturnName(s, p, ref name);
+        if (name == null)
+            name = forcedName;
         if (name == null) return false;
         var inputs = new List<VarSymbol>();
         var locals = new List<VarSymbol>();
@@ -392,6 +415,36 @@ public static class PowerLanguageCompiler
         }
         fn = new UserFunction { Name = name, Body = p, Inputs = inputs, Locals = locals, ReturnField = name };
         return true;
+    }
+
+    private static void WalkReturnName(Stmt s, ProgramSyntax p, ref string? name)
+    {
+        switch (s)
+        {
+            case AssignStmt a when a.Target is NameExpr n && !Builtins.IsValueName(n.Name) && !IsDeclared(p, n.Name):
+                name = n.Name;
+                break;
+            case BlockStmt b:
+                foreach (var c in b.Body) WalkReturnName(c, p, ref name);
+                break;
+            case IfStmt i:
+                WalkReturnName(i.Then, p, ref name);
+                if (i.Else != null) WalkReturnName(i.Else, p, ref name);
+                break;
+            case WhileStmt w:
+                WalkReturnName(w.Body, p, ref name);
+                break;
+            case SwitchStmt sw:
+                foreach (var c in sw.Cases) WalkReturnName(c.Body, p, ref name);
+                if (sw.Default != null) WalkReturnName(sw.Default, p, ref name);
+                break;
+            case ForStmt f:
+                WalkReturnName(f.Body, p, ref name);
+                break;
+            case OnceStmt o:
+                WalkReturnName(o.Body, p, ref name);
+                break;
+        }
     }
 
     private static bool IsDeclared(ProgramSyntax p, string name)
@@ -444,6 +497,8 @@ public sealed class CompileOptions
     public string? ClassName { get; init; }
     public bool EmitIr { get; init; }
     public List<string> LibrarySources { get; init; } = [];
+    /// <summary>When set, same count/order as <see cref="LibrarySources"/>; used when return-assignment name inference fails.</summary>
+    public List<string> LibraryFunctionNames { get; init; } = [];
     /// <summary>
     /// Route every library name to its generated class, including names that normally use a
     /// Phase-1 port. Used by the equivalence tests that compare the two implementations.
@@ -487,6 +542,13 @@ internal static class IrWriter
         IfStmt i => new { kind = "if", cond = Dump(i.Condition), then = Dump(i.Then), @else = i.Else == null ? null : Dump(i.Else) },
         BlockStmt b => new { kind = "block", body = b.Body.Select(Dump).ToList() },
         ForStmt f => new { kind = "for", var = f.Variable, from = Dump(f.From), to = Dump(f.To), down = f.Down, body = Dump(f.Body) },
+        WhileStmt w => new { kind = "while", cond = Dump(w.Condition), body = Dump(w.Body) },
+        SwitchStmt sw => new
+        {
+            kind = "switch",
+            cases = sw.Cases.Select(c => new { labels = c.Labels, body = Dump(c.Body) }).ToList(),
+            @default = sw.Default == null ? null : Dump(sw.Default)
+        },
         OnceStmt o => new { kind = "once", body = Dump(o.Body) },
         AbortStmt => new { kind = "abort" },
         OrderStmt ord => new { kind = "order", side = ord.Side.ToString(), signal = ord.Signal, qty = ord.Quantity == null ? null : Dump(ord.Quantity), when = ord.When.ToString(), priceKind = ord.PriceKind.ToString(), price = ord.Price == null ? null : Dump(ord.Price) },

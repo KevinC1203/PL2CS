@@ -9,6 +9,7 @@ public enum TokKind
     Comma, Semi, Colon,
     // keywords
     And, Or, Not, If, Then, Else, Begin, End, For, To, Downto, Once, Abort,
+    While, Switch, Case, Default, Symbol,
     Vars, Inputs, Arrays, IntrabarPersist,
     Buy, Sell, SellShort, BuyToCover,
     Next, This, Bar, At, On, Market, Stop, Limit,
@@ -31,6 +32,9 @@ public sealed class Lexer
         ["if"] = TokKind.If, ["then"] = TokKind.Then, ["else"] = TokKind.Else,
         ["begin"] = TokKind.Begin, ["end"] = TokKind.End,
         ["for"] = TokKind.For, ["to"] = TokKind.To, ["downto"] = TokKind.Downto,
+        ["while"] = TokKind.While,
+        ["switch"] = TokKind.Switch, ["case"] = TokKind.Case, ["default"] = TokKind.Default,
+        ["symbol"] = TokKind.Symbol,
         ["once"] = TokKind.Once, ["abort"] = TokKind.Abort,
         ["vars"] = TokKind.Vars, ["var"] = TokKind.Vars, ["variables"] = TokKind.Vars,
         ["inputs"] = TokKind.Inputs, ["input"] = TokKind.Inputs,

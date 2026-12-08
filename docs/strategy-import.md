@@ -62,7 +62,7 @@ See [live-interface.md](live-interface.md) and `schemas/live-interface.v1.json` 
 
 A `.pla` file is UTF-16 XML; the PowerLanguage body is base64 in `GraphNode/NodeText`. Metadata (`StudyProperties.BarRefValue`, `UpdateOnEveryTick`, signal prefix on `data first="s_…"`) is **not** injected into the script. Lines like `{ CL:60min … }` at the top of exported text are `{…}` **comments** in PL2CS and are ignored at compile time—map timeframe and position limits from `.pla` metadata or host settings.
 
-Extract and compile:
+Extract and compile (single study = first `GraphNode`):
 
 ```bash
 dotnet run --project src/PL2CS.Cli -- extract-pla study.pla -o study.el --meta study.meta.json
@@ -70,7 +70,22 @@ dotnet run --project src/PL2CS.Cli -- extract-pla study.pla -o study.el --meta s
 dotnet run --project src/PL2CS.Cli -- transpile study.pla -o /tmp/Strategy.cs
 ```
 
-API: [`PlaStudyFile`](../src/PL2CS.Core/PlaStudyFile.cs). Password-protected `.pla` (`IsProtectedByPassword="1"`) is not supported yet.
+### PLA bundles (multiple `GraphNode`s)
+
+Many MultiCharts exports (function libraries + indicators + signals) store **every study** in one `.pla`. Use `PlaStudyFile.ReadBundle` or extract them all:
+
+```bash
+dotnet run --project src/PL2CS.Cli -- extract-pla pack.pla --all -o /tmp/bundle
+# or: python3 tools/plaimport/plaimport.py extract-all pack.pla -o /tmp/bundle
+dotnet run --project src/PL2CS.Cli -- transpile-bundle pack.pla --signal sa_MySignal_60M -o /tmp/Signal.cs
+dotnet run --project src/PL2CS.Cli -- backtest-bundle pack.pla --signal sa_MySignal_60M --data bars.csv --maxbarsback 100 --point 200
+```
+
+`PlaBundleCompile.CompileSignal` sets `CompileOptions.LibrarySources` to every `f_*` function in the bundle (sorted by id), then compiles the chosen signal/indicators source as the main program. For ad-hoc mixes, pass extra libraries with `transpile` / `backtest --lib other.el` (repeatable).
+
+Drawing calls (`Plot1`, `arw_new`, `Alert`, …) and `getappinfo` / `ai*` constants are **stubbed** for compile and backtest smoke runs (see [library.md](library.md)); they do not paint on a chart.
+
+API: [`PlaStudyFile`](../src/PL2CS.Core/PlaStudyFile.cs), [`PlaBundleCompile`](../src/PL2CS.Core/PlaBundleCompile.cs). Password-protected `.pla` (`IsProtectedByPassword="1"`) is not supported yet.
 
 ### Daily OHLC depth (`OpenD` / `CloseD` / `opend` / `closed`)
 

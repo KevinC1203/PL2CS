@@ -4,9 +4,11 @@ using PL2CS.Runtime;
 if (args.Length == 0)
 {
     Console.WriteLine("""
-        pl2cs extract-pla <file.pla> -o <out.el> [--meta <meta.json>]
-        pl2cs transpile <file.el|file.pla> -o <out.cs> [--ir <out.json>] [--name Class]
-        pl2cs backtest <file.el|file.pla> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 1] [--maxbarsback N] [--trades out.csv]
+        pl2cs extract-pla <file.pla> -o <out.el> [--meta <meta.json>] [--all -o <outdir>]
+        pl2cs transpile <file.el|file.pla> -o <out.cs> [--ir <out.json>] [--name Class] [--lib <other.el> ...]
+        pl2cs transpile-bundle <file.pla> --signal <id> -o <out.cs> [--ir <out.json>] [--name Class]
+        pl2cs backtest <file.el|file.pla> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 1] [--maxbarsback N] [--trades out.csv] [--lib <other.el> ...]
+        pl2cs backtest-bundle <file.pla> --signal <id> --data <bars.csv> [--data2 <bars.csv>] [--tick 1] [--point 1] [--maxbarsback N]
         pl2cs golden <golden_export.el> --data <bars.txt> --mc <golden.csv> --maxbarsback N [--data2 <bars.txt>]
         pl2cs live-replay <file.el> --data <bars.csv> [--data2 <bars.csv>] [--mode BarClose|Tick] [--stop-mode Local|Broker] [--tick 1] [--point 1] [--offset +00:00] [--timezone IANA]
         """);
@@ -20,7 +22,9 @@ try
     {
         "extract-pla" => ExtractPla(args),
         "transpile" => Transpile(args),
+        "transpile-bundle" => TranspileBundle(args),
         "backtest" => Backtest(args),
+        "backtest-bundle" => BacktestBundle(args),
         "golden" => Golden(args),
         "live-replay" => LiveReplay(args),
         _ => Fail($"Unknown command '{cmd}'.")
@@ -181,6 +185,26 @@ static IEnumerable<(DateTime Time, double Price, double Volume)> PathTicks(Bar b
 static int ExtractPla(string[] args)
 {
     var file = Need(args, 1);
+    if (args.Contains("--all"))
+    {
+        var dir = Opt(args, "-o") ?? throw new InvalidOperationException("--all requires -o <directory>.");
+        var bundle = PlaStudyFile.ReadBundle(file);
+        Directory.CreateDirectory(dir);
+        var manifest = new List<object>();
+        foreach (var s in bundle.Studies.OrderBy(s => s.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            var fname = SanitizePlaFileName(s.Id);
+            var path = Path.Combine(dir, fname);
+            File.WriteAllText(path, s.Source);
+            manifest.Add(new { id = s.Id, kind = s.Kind.ToString(), file = fname, s.BarRefValue, s.UpdateOnEveryTick });
+        }
+        var manifestPath = Path.Combine(dir, "manifest.json");
+        File.WriteAllText(manifestPath,
+            System.Text.Json.JsonSerializer.Serialize(new { studies = manifest },
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+        Console.WriteLine($"Wrote {bundle.Studies.Count} studies to {dir}");
+        return 0;
+    }
     var outPath = Opt(args, "-o") ?? Path.ChangeExtension(file, ".el");
     var metaPath = Opt(args, "--meta");
     var src = PlaStudyFile.ReadPowerLanguageSource(file);
@@ -202,10 +226,26 @@ static int ExtractPla(string[] args)
     return 0;
 }
 
+static string SanitizePlaFileName(string id)
+{
+    var sb = new System.Text.StringBuilder();
+    foreach (var ch in id)
+        sb.Append(char.IsLetterOrDigit(ch) || ch is '.' or '-' or '_' ? ch : '_');
+    return sb + ".el";
+}
+
 static string ReadStudySource(string file) =>
     file.EndsWith(".pla", StringComparison.OrdinalIgnoreCase)
         ? PlaStudyFile.ReadPowerLanguageSource(file)
         : File.ReadAllText(file);
+
+static List<string> LibPaths(string[] args)
+{
+    var list = new List<string>();
+    for (int i = 0; i < args.Length - 1; i++)
+        if (args[i] == "--lib") list.Add(args[i + 1]);
+    return list;
+}
 
 static int Transpile(string[] args)
 {
@@ -214,10 +254,12 @@ static int Transpile(string[] args)
     var ir = Opt(args, "--ir");
     var name = Opt(args, "--name");
     var src = ReadStudySource(file);
+    var libs = LibPaths(args).Select(File.ReadAllText).ToList();
     var compiled = new RoslynPowerLanguageCompiler().Compile(src, new CompileRequest
     {
         ClassName = name ?? Path.GetFileNameWithoutExtension(file),
-        EmitIr = ir != null
+        EmitIr = ir != null,
+        LibrarySources = libs
     });
     PrintDiags(compiled);
     if (!compiled.Success) return 1;
@@ -228,6 +270,72 @@ static int Transpile(string[] args)
         File.WriteAllText(ir, compiled.IrJson);
         Console.WriteLine($"Wrote {ir}");
     }
+    return 0;
+}
+
+static CompiledStrategy CompilePlaBundle(string pla, string signalId, string? className, bool emitIr)
+{
+    var bundle = PlaStudyFile.ReadBundle(pla);
+    var comp = PlaBundleCompile.CompileSignal(bundle, signalId, new CompileOptions
+    {
+        ClassName = className ?? SanitizePlaClass(signalId),
+        EmitIr = emitIr
+    });
+    return new RoslynPowerLanguageCompiler().CompileFromCompilation(comp);
+}
+
+static string SanitizePlaClass(string id) =>
+    string.Concat(id.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_'));
+
+static int TranspileBundle(string[] args)
+{
+    var file = Need(args, 1);
+    var signal = Opt(args, "--signal") ?? throw new InvalidOperationException("--signal is required");
+    var outPath = Opt(args, "-o") ?? Path.ChangeExtension(file, ".cs");
+    var ir = Opt(args, "--ir");
+    var name = Opt(args, "--name");
+    var compiled = CompilePlaBundle(file, signal, name, emitIr: ir != null);
+    PrintDiags(compiled);
+    if (!compiled.Success) return 1;
+    File.WriteAllText(outPath, compiled.CSharp);
+    Console.WriteLine($"Wrote {outPath}");
+    if (ir != null && compiled.IrJson != null)
+    {
+        File.WriteAllText(ir, compiled.IrJson);
+        Console.WriteLine($"Wrote {ir}");
+    }
+    return 0;
+}
+
+static int BacktestBundle(string[] args)
+{
+    var file = Need(args, 1);
+    var signal = Opt(args, "--signal") ?? throw new InvalidOperationException("--signal is required");
+    var data = Opt(args, "--data") ?? throw new InvalidOperationException("--data is required");
+    var data2 = Opt(args, "--data2");
+    double tick = double.Parse(Opt(args, "--tick") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+    double point = double.Parse(Opt(args, "--point") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+    double commission = double.Parse(Opt(args, "--commission") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+    int? maxBarsBack = Opt(args, "--maxbarsback") is string mbb
+        ? int.Parse(mbb, System.Globalization.CultureInfo.InvariantCulture)
+        : null;
+    var compiled = CompilePlaBundle(file, signal, className: null, emitIr: false);
+    PrintDiags(compiled);
+    if (!compiled.Success) return 1;
+    var result = compiled.Run(new Instrument
+    {
+        TickSize = tick,
+        PointValue = point,
+        CommissionPerFill = commission,
+        PriceScale = tick == 1 ? 1 : 100,
+        MinMove = tick == 1 ? 1 : tick * 100,
+        MinBarsBack = 50,
+        SpecifiedMaxBarsBack = maxBarsBack
+    }, BarFile.Load(data), data2 == null ? null : BarFile.Load(data2));
+    var tradesPath = Opt(args, "--trades");
+    WriteTrades(result, tradesPath);
+    Console.WriteLine($"Closed trades: {result.Trades.Count}");
+    Console.WriteLine($"Closed net profit: {result.ClosedNetProfit:0}");
     return 0;
 }
 
@@ -242,9 +350,11 @@ static int Backtest(string[] args)
     int? maxBarsBack = Opt(args, "--maxbarsback") is string mbb
         ? int.Parse(mbb, System.Globalization.CultureInfo.InvariantCulture)
         : null;
+    var libs = LibPaths(args).Select(File.ReadAllText).ToList();
     var compiled = new RoslynPowerLanguageCompiler().Compile(ReadStudySource(file), new CompileRequest
     {
-        ClassName = Path.GetFileNameWithoutExtension(file)
+        ClassName = Path.GetFileNameWithoutExtension(file),
+        LibrarySources = libs
     });
     PrintDiags(compiled);
     if (!compiled.Success) return 1;

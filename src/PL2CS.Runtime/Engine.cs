@@ -255,6 +255,7 @@ public sealed partial class StrategyContext
     }
 
     public string GetUserName() => _inst.UserName;
+    public string Symbol => _inst.Symbol;
 
     /// <summary>
     /// Last weekday of the current month, then <paramref name="daysAgo"/> weekdays earlier
@@ -1002,6 +1003,17 @@ public abstract class StrategyBase : IStrategy
     protected double ExitDate(double n) => Ctx.ExitDate(n);
     protected double EntryDate(double n) => Ctx.EntryDate(n);
     protected string GetUserName() => Ctx.GetUserName();
+    protected string Symbol => Ctx.Symbol;
+    protected void Plot1(double v, string name = "") { }
+    protected void Plot2(double v, string name = "") { }
+    protected void Plot3(double v, string name = "") { }
+    protected void Plot4(double v, string name = "") { }
+    protected void Plot(double v, string name = "") { }
+    protected double arw_new(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double arw_newself(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double tl_new(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double text_new(params double[] _) => Ctx.LibHost.NewDrawingId();
+    protected double rectangle_new(params double[] _) => Ctx.LibHost.NewDrawingId();
     protected double LastTradingDate(double daysAgo) => Ctx.LastTradingDate(daysAgo);
     protected double LD(double daysAgo) => Ctx.LastTradingDate(daysAgo);
     protected double CloseD2(double daysAgo) => Ctx.CloseD2(daysAgo);
