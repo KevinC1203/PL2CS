@@ -444,11 +444,26 @@ public sealed partial class StrategyContext
             int cd = db.CompareTo(da);
             return cd != 0 ? cd : a.idx.CompareTo(b.idx);
         });
+        // Market orders are one group and price orders already through the open are the next.
+        // Inside a group MultiCharts executes the highest-priority order for the current
+        // position and sorts again after every fill, so an order that could not fill before a
+        // reversal can fill after it. Ties keep the previous order (script order for market
+        // orders, farthest from the open first for price orders).
         var used = new HashSet<int>();
-        foreach (var hit in openHits)
+        foreach (int pri in new[] { 0, 1 })
         {
-            if (!used.Add(hit.idx)) continue;
-            if (TryFill(hit.od, open, bar)) NoteEntry(hit.od, 0, open);
+            var left = openHits.Where(h => h.pri == pri).Select(h => h.idx).ToList();
+            foreach (var k in left) used.Add(k);
+            while (left.Count > 0)
+            {
+                int pick = -1;
+                foreach (var k in left)
+                    if (CanFill(pending[k]) && (pick < 0 || Priority(pending[k]) > Priority(pending[pick])))
+                        pick = k;
+                if (pick < 0) break;
+                left.Remove(pick);
+                if (TryFill(pending[pick], open, bar)) NoteEntry(pending[pick], 0, open);
+            }
         }
         for (int n = pending.Count - 1; n >= 0; n--)
             if (used.Contains(n)) pending.RemoveAt(n);

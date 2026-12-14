@@ -69,7 +69,50 @@ public sealed class Lexer
             list.Add(t);
             if (t.Kind == TokKind.Eof) break;
         }
-        return list;
+        return JoinOrderWords(list);
+    }
+
+    /// <summary>
+    /// MultiCharts accepts the order words written with spaces: <c>Sell Short</c> and
+    /// <c>Buy To Cover</c>. Join them into the single SellShort / BuyToCover token. The words
+    /// must be separated by spaces or tabs only (not a line break or a comment).
+    /// </summary>
+    private List<Token> JoinOrderWords(List<Token> tokens)
+    {
+        static bool Word(Token t, string w) =>
+            t.Text.Length > 0 && char.IsLetter(t.Text[0]) && string.Equals(t.Text, w, StringComparison.OrdinalIgnoreCase);
+
+        bool SpacedByBlanks(Token a, Token b)
+        {
+            int from = a.Pos.Offset + a.Text.Length;
+            if (b.Pos.Offset <= from) return false;
+            for (int k = from; k < b.Pos.Offset; k++)
+                if (_s[k] is not (' ' or '\t')) return false;
+            return true;
+        }
+
+        var joined = new List<Token>(tokens.Count);
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.Kind == TokKind.Sell && i + 1 < tokens.Count && Word(tokens[i + 1], "short")
+                && SpacedByBlanks(t, tokens[i + 1]))
+            {
+                joined.Add(new Token(TokKind.SellShort, "SellShort", 0, t.Pos));
+                i++;
+                continue;
+            }
+            if (t.Kind == TokKind.Buy && i + 2 < tokens.Count && tokens[i + 1].Kind == TokKind.To
+                && Word(tokens[i + 2], "cover")
+                && SpacedByBlanks(t, tokens[i + 1]) && SpacedByBlanks(tokens[i + 1], tokens[i + 2]))
+            {
+                joined.Add(new Token(TokKind.BuyToCover, "BuyToCover", 0, t.Pos));
+                i += 2;
+                continue;
+            }
+            joined.Add(t);
+        }
+        return joined;
     }
 
     private Token Next()

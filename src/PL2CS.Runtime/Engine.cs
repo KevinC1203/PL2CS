@@ -609,9 +609,19 @@ public sealed partial class StrategyContext
     {
         _fillTiming = "ThisBarClose";
         foreach (var od in _thisClose)
-        {
             if (!od.EmitOnFill) EmitResting(od, "ThisBarClose");
-            TryFill(od, bar.Close, bar);
+        // This-bar-close orders are one group: execute by MultiCharts priority, re-sorting
+        // after every fill because the position (and so the priorities) may have changed.
+        var left = Enumerable.Range(0, _thisClose.Count).ToList();
+        while (left.Count > 0)
+        {
+            int pick = -1;
+            foreach (var k in left)
+                if (CanFill(_thisClose[k]) && (pick < 0 || Priority(_thisClose[k]) > Priority(_thisClose[pick])))
+                    pick = k;
+            if (pick < 0) break;
+            left.Remove(pick);
+            TryFill(_thisClose[pick], bar.Close, bar);
         }
     }
 
@@ -706,11 +716,58 @@ public sealed partial class StrategyContext
 
     private bool CanFill(WorkingOrder od) => od.Side switch
     {
-        OrderSide.Buy or OrderSide.SellShort => _pos == 0,
+        // Buy / SellShort are entries: flat, or the opposite position (which they reverse).
+        // An entry in the same direction as the open position needs pyramiding, which is off.
+        OrderSide.Buy => _pos <= 0,
+        OrderSide.SellShort => _pos >= 0,
         OrderSide.Sell => _pos > 0,
         OrderSide.BuyToCover => _pos < 0,
         _ => false
     };
+
+    /// <summary>
+    /// MultiCharts order execution priority inside one order group, given the current position.
+    /// An entry opposite to the position ranks first (3), then an exit (2), then a same-direction
+    /// or flat entry (1). Ties keep script order.
+    /// </summary>
+    private int Priority(WorkingOrder od) => od.Side switch
+    {
+        OrderSide.Buy => _pos < 0 ? 3 : 1,
+        OrderSide.SellShort => _pos > 0 ? 3 : 1,
+        OrderSide.Sell => 2,
+        OrderSide.BuyToCover => 2,
+        _ => 0
+    };
+
+    /// <summary>
+    /// A filled Buy closes an open short and a filled SellShort closes an open long; the new
+    /// position is opened at the same price. The closed trade carries the reversing order's name.
+    /// </summary>
+    private void CloseOnReversal(WorkingOrder od, double price, Bar bar)
+    {
+        int q = Math.Abs(_pos);
+        bool wasLong = _pos > 0;
+        double pnl = wasLong
+            ? (price - _entry) * _inst.PointValue * q
+            : (_entry - price) * _inst.PointValue * q;
+        pnl -= _inst.CommissionPerFill * 2;
+        _closed.Add(new Trade
+        {
+            EntryTime = _d1[_entryBar].Time,
+            EntryPrice = _entry,
+            EntrySignal = _entrySignal,
+            ExitTime = bar.Time,
+            ExitPrice = price,
+            ExitSignal = od.Signal,
+            Quantity = q,
+            Direction = wasLong ? 1 : -1,
+            Profit = pnl
+        });
+        _exitBars.Add(_i);
+        _pos = 0;
+        _entry = 0;
+        _entrySignal = "";
+    }
 
     private bool TryFill(WorkingOrder od, double price, Bar bar)
     {
@@ -719,11 +776,13 @@ public sealed partial class StrategyContext
         switch (od.Side)
         {
             case OrderSide.Buy:
+                if (_pos < 0) CloseOnReversal(od, price, bar);
                 _pos = qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
                 _entryBars.Add(_i);
                 AfterFill(od, price, qty);
                 return true;
             case OrderSide.SellShort:
+                if (_pos > 0) CloseOnReversal(od, price, bar);
                 _pos = -qty; _entry = price; _entryBar = _i; _entrySignal = od.Signal; _entryQty = qty;
                 _entryBars.Add(_i);
                 AfterFill(od, price, qty);
